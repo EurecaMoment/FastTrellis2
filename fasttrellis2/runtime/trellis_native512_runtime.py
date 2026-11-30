@@ -101,6 +101,9 @@ class Native512Runtime:
         trellis_glb_direct.encode_png = encode_png
         self.export_glb = trellis_glb_direct.export_glb_direct
 
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+
         arena = ctypes.CDLL(None)
         arena.trellis_pool_prepare_arena.argtypes = [ctypes.c_size_t]
         self.arena_bytes = 3072 * 1024**2

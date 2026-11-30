@@ -44,7 +44,7 @@ def main():
         print(f'built {name}: {destination}', flush=True)
 
     xatlas_flags = ['-O3', '-DNDEBUG', '-std=c++17', '-ffp-contract=off',
-                    '-mavx512f', '-mavx512dq', '-mavx512vl']
+                    '-march=native']
     build('trellis_xatlas_bounded_whole',
           ['binding_bounded_groups.cpp', 'xatlas_boundary_fused_costs.cpp'],
           xatlas_flags + ['-fopenmp'], ldflags=['-fopenmp'])

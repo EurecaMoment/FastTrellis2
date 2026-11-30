@@ -1417,6 +1417,7 @@ public:
         return uint32_t(h+10)<m_height && uint32_t((w+1)/64+1)<m_rowStride;
     }
 
+#if defined(__AVX512F__)
     unsigned canBlitSixteen(const BitImage &plain,const BitImage &rotated,
                            __m512i xs,__m512i ys,__m512i rotations) const {
         const __m512i shifts=_mm512_and_si512(xs,_mm512_set1_epi32(31));
@@ -1448,6 +1449,7 @@ public:
         return possible;
     }
 
+#endif
 	bool canBlit(const BitImage &image, uint32_t offsetX, uint32_t offsetY) const
 	{
 		for (uint32_t y = 0; y < image.m_height; y++) {
@@ -1686,7 +1688,7 @@ private:
             const __m256i right = _mm256_setr_epi32(0, 1, 2, 1, 2, 2, 0, 0);
             __m256 ordered = _mm256_setzero_ps();
             for (uint32_t i = 0; i < points.length; ++i) {
-                const __m128 value = _mm_maskz_loadu_ps(7, &points[i].x);
+                const __m128 value = _mm_setr_ps(points[i].x, points[i].y, points[i].z, 0.0f);
                 const __m128 r = _mm_sub_ps(value, center);
                 const __m256 xyz = _mm256_insertf128_ps(_mm256_castps128_ps256(r), r, 1);
                 const __m256 a = _mm256_permutevar8x32_ps(xyz, left);
@@ -9551,6 +9553,7 @@ private:
 
 	bool findChartLocation_random(const PackOptions &options, const BitImage *atlasBitImage, const BitImage *chartBitImage, const BitImage *chartBitImageRotated, int w, int h, int *best_x, int *best_y, int *best_w, int *best_h, int *best_r, int attempts, uint32_t maxResolution)
 	{
+#if defined(__AVX512F__)
         if(attempts%16==0 && options.rotateCharts && !options.blockAlign && maxResolution==0 &&
            chartBitImage->width()<=8 && chartBitImage->height()<=8 &&
            chartBitImage->width()>0 && chartBitImage->height()>0 &&
@@ -9558,6 +9561,7 @@ private:
             return findChartLocation_vector(atlasBitImage,chartBitImage,chartBitImageRotated,
                 w,h,best_x,best_y,best_w,best_h,best_r,attempts);
         }
+#endif
 
 		bool result = false;
 		const int BLOCK_SIZE = 4;
@@ -9619,6 +9623,7 @@ private:
 
 
 
+#if defined(__AVX512F__)
     struct ExactModuloSixteen {
         __m512i reciprocal,divisor;
         explicit ExactModuloSixteen(uint32_t d)
@@ -9690,6 +9695,7 @@ private:
         return result;
     }
 
+#endif
 	void addChart(BitImage *atlasBitImage, const BitImage *chartBitImage, const BitImage *chartBitImageRotated, int atlas_w, int atlas_h, int offset_x, int offset_y, int r)
 	{
 		XA_DEBUG_ASSERT(r == 0 || r == 1);

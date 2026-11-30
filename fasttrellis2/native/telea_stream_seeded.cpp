@@ -163,9 +163,12 @@ static std::vector<SharedSeed> outsideSeeds(Mat &outer,const Mat &initial) {
     std::vector<SharedSeed> result;
     result.reserve(size_t(initial.rows)*initial.cols/8);
     const int cols=initial.cols;
+#if defined(__AVX512F__) && defined(__AVX512BW__)
     const __m512i inside=_mm512_set1_epi8(INSIDE),changed=_mm512_set1_epi8(CHANGE);
+#endif
     for(int i=1;i<initial.rows-1;++i) {
         int j=0;
+#if defined(__AVX512F__) && defined(__AVX512BW__)
         for(;j+64<=cols;j+=64) {
             const int p=i*cols+j;
             const __m512i band=_mm512_loadu_si512(initial.data+p);
@@ -186,6 +189,7 @@ static std::vector<SharedSeed> outsideSeeds(Mat &outer,const Mat &initial) {
                 selected&=selected-1;
             }
         }
+#endif
         for(;j<cols;++j)if(initial.at<uchar>(i,j)) {
             const bool near=outer.at<uchar>(i-1,j)==INSIDE || outer.at<uchar>(i,j-1)==INSIDE ||
                             outer.at<uchar>(i+1,j)==INSIDE || outer.at<uchar>(i,j+1)==INSIDE;
