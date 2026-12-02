@@ -518,6 +518,11 @@
             "type": "string",
             "description": "Optional same-size foreground mask, base64/data URL."
           },
+          "remesh": {
+            "type": "boolean",
+            "default": false,
+            "description": "Use dual-contouring surface reconstruction before baking the original PBR channels. Optional repair for broken solid surfaces; it may smooth thin features."
+          },
           "seed": {
             "type": "integer",
             "minimum": 0,

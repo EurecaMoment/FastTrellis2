@@ -166,11 +166,19 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(value['data'][0]['b64_json'])[:4], b'glTF')
         self.assertNotIn('url', value['data'][0])
 
+    def test_remesh_is_opt_in_and_reaches_resident(self):
+        with patch.object(self.resident, 'submit', wraps=self.resident.submit) as submit:
+            for params, expected in (({}, False), ({'remesh': True}, True)):
+                code, job, _ = self.submit(**params)
+                self.assertEqual(code, 202)
+                self.assertIs(job['remesh'], expected)
+                self.assertIs(submit.call_args.args[0]['remesh'], expected)
+
     def test_rejects_invalid_inputs_without_dispatch(self):
         cases = [{'image': encoded_image((32, 32))}, {'image': '/etc/passwd'},
                  {'image': 'https://example.com/image.png'}, {'mask': encoded_image(color=(0, 0, 0, 255))},
                  {'image': encoded_image(color=(0, 0, 0, 0))}, {'seed': True}, {'seed': -1},
-                 {'wait': 'false'}, {'timeout_seconds': float('nan')}, {'response_format': []},
+                 {'wait': 'false'}, {'remesh': 'false'}, {'timeout_seconds': float('nan')}, {'response_format': []},
                  {'output_dir': '/tmp/client-chosen-output'}]
         for extra in cases:
             with self.subTest(fields=list(extra)):

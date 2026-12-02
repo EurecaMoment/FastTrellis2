@@ -136,7 +136,7 @@ class Generations:
     def _validate(payload):
         if not isinstance(payload, dict):
             raise ApiError('Request body must be a JSON object.')
-        extra = set(payload) - {'model', 'image', 'mask', 'seed', 'wait', 'timeout_seconds', 'response_format'}
+        extra = set(payload) - {'model', 'image', 'mask', 'seed', 'remesh', 'wait', 'timeout_seconds', 'response_format'}
         if extra:
             raise ApiError('Unknown request field.', param=sorted(extra)[0])
         if payload.get('model') != MODEL_ID:
@@ -147,6 +147,8 @@ class Generations:
         timeout = payload.get('timeout_seconds', 3600)
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not .01 <= timeout <= 3600:
             raise ApiError('timeout_seconds must be finite and between 0.01 and 3600.', param='timeout_seconds')
+        if type(payload.get('remesh', False)) is not bool:
+            raise ApiError('remesh must be a boolean.', param='remesh')
         if type(payload.get('wait', False)) is not bool:
             raise ApiError('wait must be a boolean.', param='wait')
         if not isinstance(payload.get('response_format', 'url'), str) or payload.get('response_format', 'url') not in {'url', 'b64_json'}:
@@ -178,11 +180,11 @@ class Generations:
                 mask.save(directory / 'mask.png')
                 row['mask'] = str(directory / 'mask.png')
             request = {'profile': 'native512', 'generation_id': identity,
-                       'output_dir': str(directory / 'output'), 'objects': [row]}
+                       'output_dir': str(directory / 'output'), 'objects': [row], 'remesh': payload.get('remesh', False)}
             value = {'id': identity, 'object': 'object.generation', 'created': int(time.time()),
                      'model': MODEL_ID, 'status': 'queued', 'stage': 'queued', 'completed_at': None,
                      'data': [], 'error': None, 'response_format': payload.get('response_format', 'url'),
-                     'seed': seed, 'timeout_seconds': timeout}
+                     'seed': seed, 'remesh': request['remesh'], 'timeout_seconds': timeout}
             self._save(value)
             item = self.resident.submit(request, timeout)
             with self.lock:

@@ -28,6 +28,7 @@
 | `model` | 必填字符串 | `fasttrellis2` |
 | `image` | 必填字符串 | PNG/JPEG/WebP 的 base64，或 `data:image/png;base64,...` 等 data URL；严格 1024×1024 |
 | `mask` | 可选字符串 | 同尺寸 base64/data URL 掩码，亮值为前景；省略时优先保留输入 alpha，否则用 BiRefNet |
+| `remesh` | 布尔值，false | 实体表面出现破损时可启用双轮廓法重建拓扑，再烘焙原 PBR 通道。此操作可能平滑纤细部件。 |
 | `seed` | 整数，42 | 0–4294967295 |
 | `wait` | 布尔值，false | true 最多等待 30 秒；未结束时仍返回 202 和同一任务 ID |
 | `timeout_seconds` | 数字，3600 | 0.01–3600，包含队列等待和生成；HTTP 断开不会重提任务 |
