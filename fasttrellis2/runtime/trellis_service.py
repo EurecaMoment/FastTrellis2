@@ -422,7 +422,8 @@ class Resident:
                     item.error_code, item.stage = 'inference_timeout', 'failed'
                     self.expired += 1
                 else:
-                    item.error_code, item.stage = 'inference_failed', 'failed'
+                    item.error_code = 'gpu_capacity' if isinstance(error, MemoryError) else 'inference_failed'
+                    item.stage = 'failed'
                     self.failed += 1
                     print(f'Generation {item.id} failed: {error}', flush=True)
             if admitted:

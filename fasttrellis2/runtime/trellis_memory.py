@@ -41,10 +41,16 @@ class DeviceMemory:
     def admit(self,reserved_bytes,budget_bytes,limit_bytes=50_000_000_000):
         current=self.snapshot()
         additional=max(0,budget_bytes-reserved_bytes)
-        native_reserve=2*1024**3
-        headroom=2*1024**3
-        if current['process_bytes']+additional+native_reserve>limit_bytes:
+        # NVML already charges the CUDA context and native workspaces to the process.
+        # Reserve only their remaining allowance, alongside PyTorch's remaining budget.
+        native_used = max(0, current['process_bytes'] - reserved_bytes)
+        additional += max(0, 2 * 1024**3 - native_used)
+        headroom = 2 * 1024**3
+        if current['process_bytes'] + additional > limit_bytes:
             raise RuntimeError('Request would exceed the 50 GB process memory budget')
-        if current['free_bytes']<additional+native_reserve+headroom:
-            raise RuntimeError('Not enough currently free GPU memory for the bounded request')
+        if current['free_bytes'] < additional + headroom:
+            gib = 1024**3
+            raise MemoryError(f"GPU capacity: {current['free_bytes']/gib:.2f} GiB free, "
+                              f"{(additional + headroom)/gib:.2f} GiB needed including headroom "
+                              f"({reserved_bytes/gib:.2f} GiB already reserved by PyTorch)")
         return current

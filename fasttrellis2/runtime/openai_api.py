@@ -220,6 +220,7 @@ class Generations:
                 value.update(status='cancelled' if cancelled else 'failed',
                              error={'message': 'Generation cancelled.' if cancelled else
                                     'Generation deadline exceeded.' if item.error_code == 'inference_timeout' else
+                                    item.error if item.error_code == 'gpu_capacity' else
                                     'Generation failed; inspect the service log with this generation ID.',
                                     'type': 'server_error', 'param': None,
                                     'code': item.error_code or 'inference_failed'})
