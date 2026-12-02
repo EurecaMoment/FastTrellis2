@@ -321,13 +321,14 @@ def to_glb(
 
     # Rasterize in chunks to save memory
     for i in range(0, out_faces.shape[0], 100000):
-        rast_chunk, _ = dr.rasterize(
+        rast_chunk, raster_derivatives = dr.rasterize(
             ctx, uvs_rast, out_faces[i:i+100000],
             resolution=[texture_size, texture_size],
         )
         mask_chunk = rast_chunk[..., 3:4] > 0
         rast_chunk[..., 3:4] += i # Store face ID in alpha channel
         rast = torch.where(mask_chunk, rast_chunk, rast)
+        del rast_chunk, mask_chunk, raster_derivatives
     texture_event('rasterize')
 
     # Mask of valid pixels in texture
@@ -344,14 +345,17 @@ def to_glb(
     # Interpolate 3D positions in UV space (finding 3D coord for every texel)
     pos = dr.interpolate(out_vertices.unsqueeze(0), rast, out_faces)[0][0]
     valid_pos = pos[mask]
+    del pos, rast
     texture_event('interpolate_and_mask')
 
     # Map these positions back to the *original* high-res mesh to get accurate attributes
     # This corrects geometric errors introduced by simplification/remeshing
     if project_texture_to_source:
-        _, face_id, uvw = bvh.unsigned_distance(valid_pos, return_uvw=True)
-        orig_tri_verts = vertices[faces[face_id.long()]] # (N_new, 3, 3)
-        valid_pos = (orig_tri_verts * uvw.unsqueeze(-1)).sum(dim=1)
+        for points in valid_pos.split(262144):
+            distances, face_id, uvw = bvh.unsigned_distance(points, return_uvw=True)
+            triangle = vertices[faces[face_id.long()]]
+            points.copy_((triangle * uvw.unsqueeze(-1)).sum(dim=1))
+            del distances, face_id, uvw, triangle
     texture_event('source_projection')
 
     # Trilinear sampling from the attribute volume (Color, Material props)
@@ -381,13 +385,17 @@ def to_glb(
         attrs[mask] = sampled
         del volume, counts, occupied
     elif texture_sampling == 'sparse':
-        attrs[mask] = grid_sample_3d(
-            attr_volume,
-            torch.cat([torch.zeros_like(coords[:, :1]), coords], dim=-1),
-            shape=torch.Size([1, attr_volume.shape[1], *grid_size.tolist()]),
-            grid=((valid_pos - aabb[0]) / voxel_size).reshape(1, -1, 3),
-            mode='trilinear',
-        )
+        # Keep the 4K map and exact trilinear interpolation. Limit the eight-neighbor
+        # working set to one block and write it straight into the final texture.
+        sparse_coords = torch.cat([torch.zeros_like(coords[:, :1]), coords], dim=-1)
+        shape = torch.Size([1, attr_volume.shape[1], *grid_size.tolist()])
+        texels = mask.flatten().nonzero().flatten()
+        flat_attrs = attrs.view(-1, attr_volume.shape[1])
+        for offset in range(0, len(texels), 262144):
+            end = offset + 262144
+            grid = ((valid_pos[offset:end] - aabb[0]) / voxel_size).reshape(1, -1, 3)
+            sampled = grid_sample_3d(attr_volume, sparse_coords, shape=shape, grid=grid, mode='trilinear')
+            flat_attrs[texels[offset:end]] = sampled.reshape(-1, attr_volume.shape[1])
     else:
         raise ValueError('texture_sampling must be sparse or dense128')
     texture_event('volume_sample')
