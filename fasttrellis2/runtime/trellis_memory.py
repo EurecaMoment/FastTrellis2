@@ -14,7 +14,9 @@ class ProcessInfo(ctypes.Structure):
 
 class DeviceMemory:
     def __init__(self,device):
-        self.nvml=ctypes.CDLL('libnvidia-ml.so.1')
+        import torch
+        self.nvml=ctypes.CDLL('libixml.so' if getattr(torch, 'corex', False)
+                              else 'libnvidia-ml.so.1')
         self._check(self.nvml.nvmlInit_v2())
         self.handle=ctypes.c_void_p()
         if str(device).isdigit():
@@ -34,7 +36,16 @@ class DeviceMemory:
         self._check(self.nvml.nvmlDeviceGetMemoryInfo(self.handle,ctypes.byref(memory)))
         count=ctypes.c_uint(64)
         processes=(ProcessInfo*64)()
-        self._check(self.nvml.nvmlDeviceGetComputeRunningProcesses_v2(self.handle,ctypes.byref(count),processes))
+        status=self.nvml.nvmlDeviceGetComputeRunningProcesses_v2(
+            self.handle,ctypes.byref(count),processes)
+        if status and hasattr(self.nvml, 'nvmlDeviceGetComputeRunningProcesses'):
+            class LegacyProcessInfo(ctypes.Structure):
+                _fields_=[('pid',ctypes.c_uint),('used',ctypes.c_ulonglong)]
+            count=ctypes.c_uint(64)
+            processes=(LegacyProcessInfo*64)()
+            status=self.nvml.nvmlDeviceGetComputeRunningProcesses(
+                self.handle,ctypes.byref(count),processes)
+        self._check(status)
         own=sum(processes[i].used for i in range(count.value) if processes[i].pid==os.getpid())
         return {'total_bytes':memory.total,'free_bytes':memory.free,'process_bytes':own}
 

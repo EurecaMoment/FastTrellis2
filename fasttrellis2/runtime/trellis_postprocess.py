@@ -11,7 +11,13 @@ from PIL import Image
 import trimesh
 import trimesh.visual
 from flex_gemm.ops.grid_sample import grid_sample_3d
-import nvdiffrast.torch as dr
+if getattr(torch, "corex", False):
+    if __package__:
+        from . import corex_raster as dr
+    else:
+        import corex_raster as dr
+else:
+    import nvdiffrast.torch as dr
 import cumesh
 if __package__:
     from .trellis_export import inpaint_pbr_channels

@@ -70,7 +70,7 @@ __global__ void CUDA::z_order_encode(
     const uint32_t* z,
     uint32_t* codes
 ) {
-    size_t thread_id = cg::this_grid().thread_rank();
+    size_t thread_id = (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x);
 	if (thread_id >= N) return;
 
     uint32_t xx = expandBits(x[thread_id]);
@@ -88,7 +88,7 @@ __global__ void CUDA::z_order_decode(
     uint32_t* y,
     uint32_t* z
 ) {
-    size_t thread_id = cg::this_grid().thread_rank();
+    size_t thread_id = (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x);
     if (thread_id >= N) return;
 
     x[thread_id] = extractBits(codes[thread_id] >> 2);

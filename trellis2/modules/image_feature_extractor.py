@@ -116,3 +116,25 @@ class DinoV3FeatureExtractor:
         image = self.transform(image).cuda()
         features = self.extract_features(image)
         return features
+
+
+class PublicDinoV3FeatureExtractor(DinoV3FeatureExtractor):
+    """Load the original public timm DINOv3 checkpoint entirely offline."""
+    def __init__(self, model_name: str, image_size=512):
+        import timm
+        from safetensors.torch import load_file
+        self.model_name = model_name
+        self.model = timm.create_model('vit_large_patch16_dinov3.lvd1689m',
+                                       pretrained=False, num_classes=0,
+                                       dynamic_img_size=True)
+        self.model.load_state_dict(load_file(model_name), strict=True)
+        self.model.norm = torch.nn.Identity()
+        self.model.eval()
+        self.image_size = image_size
+        self.transform = transforms.Compose([transforms.Normalize(
+            mean=[.485, .456, .406], std=[.229, .224, .225])])
+
+    def extract_features(self, image: torch.Tensor) -> torch.Tensor:
+        image = image.to(self.model.patch_embed.proj.weight.dtype)
+        hidden = self.model.forward_features(image)
+        return F.layer_norm(hidden, hidden.shape[-1:])

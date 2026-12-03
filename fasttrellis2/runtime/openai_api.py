@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import struct
 import threading
 import time
 from urllib.parse import urlsplit
@@ -76,8 +77,6 @@ def _image(value, field, *, mask=False):
         with Image.open(io.BytesIO(data)) as source:
             if source.format not in {'PNG', 'JPEG', 'WEBP'}:
                 raise ApiError('Only PNG, JPEG and WebP images are accepted.', param=field)
-            if source.size != (1024, 1024):
-                raise ApiError('Input image and mask must be exactly 1024x1024.', param=field)
             source.load()
             image = source.convert('L' if mask else 'RGBA')
     except (binascii.Error, ValueError, OSError, UnidentifiedImageError) as exc:
@@ -136,7 +135,7 @@ class Generations:
     def _validate(payload):
         if not isinstance(payload, dict):
             raise ApiError('Request body must be a JSON object.')
-        extra = set(payload) - {'model', 'image', 'mask', 'seed', 'remesh', 'wait', 'timeout_seconds', 'response_format'}
+        extra = set(payload) - {'model', 'image', 'mask', 'seed', 'remesh', 'wait', 'timeout_seconds', 'response_format', 'resolution', 'cascade', 'max_triangles', 'mesh_file_id', 'alpha_mode'}
         if extra:
             raise ApiError('Unknown request field.', param=sorted(extra)[0])
         if payload.get('model') != MODEL_ID:
@@ -153,10 +152,41 @@ class Generations:
             raise ApiError('wait must be a boolean.', param='wait')
         if not isinstance(payload.get('response_format', 'url'), str) or payload.get('response_format', 'url') not in {'url', 'b64_json'}:
             raise ApiError('response_format must be url or b64_json.', param='response_format')
+        resolution = payload.get('resolution')
+        if resolution is not None and (type(resolution) is not int or resolution not in (512, 1024, 1536)):
+            raise ApiError('resolution must be 512, 1024 or 1536.', param='resolution')
+        if type(payload.get('cascade', True)) is not bool:
+            raise ApiError('cascade must be a boolean.', param='cascade')
+        if resolution == 1536 and payload.get('cascade', True) is False:
+            raise ApiError('1536 requires the cascade pipeline.', param='cascade')
+        triangles = payload.get('max_triangles')
+        if triangles is not None and (type(triangles) is not int or not 1 <= triangles <= 16777216):
+            raise ApiError('max_triangles must be in 1..16777216.', param='max_triangles')
+        alpha_mode = payload.get('alpha_mode', 'OPAQUE')
+        if not isinstance(alpha_mode, str) or alpha_mode not in {'OPAQUE', 'MASK', 'BLEND'}:
+            raise ApiError('alpha_mode must be OPAQUE, MASK or BLEND.', param='alpha_mode')
         return seed, timeout
 
-    def submit(self, payload):
+    def submit(self, payload, mode='generation'):
         seed, timeout = self._validate(payload)
+        mesh_source = None
+        if mode == 'texturing':
+            if not self.resident.config.get('texturing_enabled', False):
+                raise ApiError('Mesh texturing is not loaded by this service.', 503, 'texturing_not_ready')
+            for field in ('cascade', 'max_triangles'):
+                if field in payload:
+                    raise ApiError(field+' applies to new geometry generation.', param=field)
+            if not isinstance(payload.get('mesh_file_id'), str):
+                raise ApiError('Upload a GLB and supply mesh_file_id.', param='mesh_file_id')
+            mesh_source, _ = self.file(payload['mesh_file_id'])
+        elif 'mesh_file_id' in payload:
+            raise ApiError('Use /v1/objects/texturings for an existing mesh.', param='mesh_file_id')
+        resolution = payload.get('resolution', self.resident.config.get('default_resolution', 512))
+        profile = 'native' + str(resolution)
+        if resolution == 1024 and payload.get('cascade', True) is False:
+            profile = 'native1024_direct'
+        if profile not in self.resident.config.get('profiles', ['native512']):
+            raise ApiError('This service has not loaded the requested resolution.', param='resolution')
         if self.stopped.is_set() or self.resident.state != 'ready':
             raise ApiError('Resident model is not ready.', 503, 'model_not_ready')
         if not self.slots.acquire(blocking=False):
@@ -167,6 +197,8 @@ class Generations:
         try:
             image = _image(payload.get('image'), 'image')
             mask = _image(payload['mask'], 'mask', mask=True) if payload.get('mask') is not None else None
+            if mask is not None and mask.size != image.size:
+                raise ApiError('Mask dimensions must match the source image.', param='mask')
             if mask is None and image.getchannel('A').getextrema()[0] < 255:
                 mask = image.getchannel('A')
                 if mask.getextrema()[1] < 128:
@@ -179,12 +211,18 @@ class Generations:
             if mask is not None:
                 mask.save(directory / 'mask.png')
                 row['mask'] = str(directory / 'mask.png')
-            request = {'profile': 'native512', 'generation_id': identity,
-                       'output_dir': str(directory / 'output'), 'objects': [row], 'remesh': payload.get('remesh', False)}
+            if mesh_source is not None:
+                row['mesh'] = str(mesh_source)
+            request = {'mode': mode, 'alpha_mode': payload.get('alpha_mode', 'OPAQUE'),
+                       'profile': profile, 'generation_id': identity,
+                       'output_dir': str(directory / 'output'), 'objects': [row], 'remesh': payload.get('remesh', False),
+                       'decimation_target': payload.get('max_triangles',
+                           self.resident.config.get('decimation_target', 1000000))}
             value = {'id': identity, 'object': 'object.generation', 'created': int(time.time()),
                      'model': MODEL_ID, 'status': 'queued', 'stage': 'queued', 'completed_at': None,
                      'data': [], 'error': None, 'response_format': payload.get('response_format', 'url'),
-                     'seed': seed, 'remesh': request['remesh'], 'timeout_seconds': timeout}
+                     'seed': seed, 'remesh': request['remesh'], 'timeout_seconds': timeout,
+                     'profile': profile, 'resolution': resolution, 'mode': mode}
             self._save(value)
             item = self.resident.submit(request, timeout)
             with self.lock:
@@ -237,12 +275,17 @@ class Generations:
                         'url': '/v1/files/file_' + identity.removeprefix('objgen_') + '/content',
                         'bytes': file.stat().st_size, 'representation': 'mesh_pbr', 'source_frame': 'y_up',
                         'texture_size': asset.get('base_color_texture_size', [4096, 4096]),
-                        'seed': value['seed'], 'vertices': asset.get('vertices'), 'triangles': asset.get('triangles')}],
+                        'seed': value['seed'], 'vertices': asset.get('vertices'), 'triangles': asset.get('triangles'),
+                        'resolution': asset.get('actual_resolution', value.get('resolution', 512)),
+                        'pipeline': asset.get('pipeline', '512'), 'sampling_steps': asset.get('sampling_steps'),
+                        'dense_source_triangles': asset.get('dense_source_triangles'),
+                        'geometry_preserved': asset.get('geometry_preserved'),
+                        'alpha_mode': asset.get('alpha_mode', 'OPAQUE')}],
                         usage={'timing': item.result.get('timing', {}),
                                'pipeline': item.result.get('pipeline', {}),
                                'peak_allocated_gib': item.result.get('peak_allocated_gib'),
                                'peak_reserved_gib': item.result.get('peak_reserved_gib'), 'cache_hit': False,
-                               'model': 'microsoft/TRELLIS.2-4B', 'profile': 'native512'})
+                               'model': 'microsoft/TRELLIS.2-4B', 'profile': asset.get('profile', value.get('profile', 'native512'))})
                 except (KeyError, IndexError, TypeError, ValueError, OSError):
                     value.update(status='failed', error={'message': 'No complete mesh artifact was produced.',
                         'type': 'server_error', 'param': None, 'code': 'incomplete_artifact'})
@@ -301,9 +344,56 @@ class Generations:
                 self._refresh(identity)
         return self.get(identity)
 
+    def upload_mesh(self, stream, size, filename='mesh.glb'):
+        if not 20 <= size <= 2 * 1024**3:
+            raise ApiError('GLB upload must be between 20 bytes and 2 GiB.', 413, 'mesh_too_large')
+        directory = self.root / 'uploads'
+        directory.mkdir(exist_ok=True, mode=0o700)
+        identity = 'file_' + uuid.uuid4().hex
+        temporary = directory / (identity+'.partial')
+        target = directory / (identity+'.glb')
+        try:
+            with temporary.open('wb') as output:
+                left = size
+                while left:
+                    block = stream.read(min(left, 64*1024))
+                    if not block:
+                        raise ApiError('Incomplete GLB upload.')
+                    output.write(block)
+                    left -= len(block)
+            with temporary.open('rb') as source:
+                magic, version, length = struct.unpack('<4sII', source.read(12))
+                json_length, kind = struct.unpack('<I4s', source.read(8))
+                if magic != b'glTF' or version != 2 or length != size or kind != b'JSON':
+                    raise ApiError('Upload must contain a GLB 2.0 file.', param='mesh')
+                if json_length > min(size-20, 32*1024**2):
+                    raise ApiError('Invalid GLB JSON chunk.', param='mesh')
+                tree = json.loads(source.read(json_length).rstrip())
+            if not isinstance(tree, dict):
+                raise ApiError('Invalid GLB document.', param='mesh')
+            for entry in tree.get('buffers', []) + tree.get('images', []):
+                if not isinstance(entry, dict):
+                    raise ApiError('Invalid GLB resource.', param='mesh')
+                uri = entry.get('uri')
+                if uri is not None and (not isinstance(uri, str) or not uri.startswith('data:')):
+                    raise ApiError('GLB resources must be embedded in the upload.', param='mesh')
+            temporary.replace(target)
+            metadata = dict(id=identity, object='file', bytes=size, created_at=int(time.time()),
+                            filename=Path(filename).name[:256], purpose='object-texturing')
+            _atomic_json(target.with_suffix('.json'), metadata)
+            return metadata
+        except (ValueError, KeyError, TypeError, struct.error, UnicodeError) as exc:
+            raise ApiError('Invalid GLB data.', param='mesh') from exc
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def file(self, identity):
         if not FILE_ID.fullmatch(identity):
             raise ApiError('File not found.', 404, 'file_not_found')
+        uploaded = self.root / 'uploads' / (identity+'.glb')
+        receipt = uploaded.with_suffix('.json')
+        if uploaded.is_file() and not uploaded.is_symlink() and receipt.is_file():
+            return uploaded, json.loads(receipt.read_text())
         generation = self.get('objgen_' + identity.removeprefix('file_'), encode=False)
         if generation['status'] != 'completed':
             raise ApiError('The generation has no completed artifact.', 409, 'artifact_not_ready')
@@ -312,7 +402,7 @@ class Generations:
             raise ApiError('File not found.', 404, 'file_not_found')
         return file, {'id': identity, 'object': 'file', 'bytes': file.stat().st_size,
                       'created_at': generation['completed_at'], 'filename': 'object.glb',
-                      'purpose': 'object-generation'}
+                      'purpose': 'object-texturing' if generation.get('mode') == 'texturing' else 'object-generation'}
 
     def close(self):
         self.stopped.set()
@@ -369,7 +459,9 @@ def make_server(address, resident, *, api_key=None, output_root=None):
                 raise ApiError('Invalid JSON body.', code='invalid_json') from exc
 
         def model(self):
-            return {'id': MODEL_ID, 'object': 'model', 'created': generations.created, 'owned_by': 'microsoft'}
+            return {'id': MODEL_ID, 'object': 'model', 'created': generations.created, 'owned_by': 'microsoft',
+                    'capabilities': ['image_to_3d', 'mesh_texturing'] if resident.config.get('texturing_enabled')
+                                    else ['image_to_3d']}
 
         def dispatch(self):
             self.request_id = 'req_' + uuid.uuid4().hex
@@ -396,13 +488,23 @@ def make_server(address, resident, *, api_key=None, output_root=None):
                         raise ApiError('Model not found.', 404, 'model_not_found', 'model')
                     self.reply(self.model())
                     return
-                if method == 'POST' and path == '/v1/objects/generations':
+                if method == 'POST' and path == '/v1/files':
+                    if self.headers.get_content_type() not in {'model/gltf-binary', 'application/octet-stream'}:
+                        raise ApiError('Upload a binary GLB with Content-Type: model/gltf-binary.', 415)
+                    try:
+                        size = int(self.headers.get('Content-Length', '-1'))
+                    except ValueError as exc:
+                        raise ApiError('Invalid Content-Length.') from exc
+                    self.reply(generations.upload_mesh(self.rfile, size,
+                               self.headers.get('X-Filename', 'mesh.glb')))
+                    return
+                if method == 'POST' and path in {'/v1/objects/generations', '/v1/objects/texturings'}:
                     payload = self.read_json()
-                    identity = generations.submit(payload)
+                    identity = generations.submit(payload, mode='texturing' if path.endswith('/texturings') else 'generation')
                     result = generations.wait(identity) if payload.get('wait') else generations.get(identity)
                     self.reply(result, 200 if result['status'] in TERMINAL else 202)
                     return
-                match = re.fullmatch(r'/v1/objects/generations/(objgen_[0-9a-f]{32})(/cancel)?', path)
+                match = re.fullmatch(r'/v1/objects/(?:generations|texturings)/(objgen_[0-9a-f]{32})(/cancel)?', path)
                 if match:
                     if method == 'GET' and match[2] is None:
                         self.reply(generations.get(match[1]))

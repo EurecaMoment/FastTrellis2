@@ -1,0 +1,76 @@
+diff --git a/flex_gemm/utils/autotuner.py b/flex_gemm/utils/autotuner.py
+index ca95fc5..692d732 100644
+--- a/flex_gemm/utils/autotuner.py
++++ b/flex_gemm/utils/autotuner.py
+@@ -32,21 +32,20 @@ class TritonPersistentCacheAutotuner(triton.runtime.Autotuner):
+         use_cuda_graph=False,
+         do_bench=None,
+     ):
+-        super().__init__(
+-            fn,
+-            arg_names,
+-            configs,
+-            key,
+-            reset_to_zero,
+-            restore_value,
+-            pre_hook,
+-            post_hook,
+-            prune_configs_by,
+-            warmup,
+-            rep,
+-            use_cuda_graph,
+-            do_bench,
+-        )
++        # CoreX 1.2 ships Triton 3.1: its native autotuner uses positional
++        # reset hooks and has no do_bench constructor argument.  Preserve that
++        # implementation rather than mixing it with the newer dictionary hooks.
++        base_parameters = inspect.signature(triton.runtime.Autotuner.__init__).parameters
++        self._legacy_autotuner = "do_bench" not in base_parameters
++        self.keys = list(key)
++        options = dict(fn=fn, arg_names=arg_names, configs=configs, key=key,
++                       reset_to_zero=reset_to_zero, restore_value=restore_value,
++                       pre_hook=pre_hook, post_hook=post_hook,
++                       prune_configs_by=prune_configs_by,
++                       warmup=25 if warmup is None else warmup,
++                       rep=100 if rep is None else rep,
++                       use_cuda_graph=use_cuda_graph, do_bench=do_bench)
++        super().__init__(**{k: v for k, v in options.items() if k in base_parameters})
+ 
+     def run(self, *args, **kwargs):
+         self.nargs = dict(zip(self.arg_names, args))
+@@ -69,7 +68,7 @@ class TritonPersistentCacheAutotuner(triton.runtime.Autotuner):
+                 self.bench_time = bench_end - bench_start
+                 self.cache[key] = builtins.min(timings, key=timings.get)
+                 full_nargs = {**self.nargs, **kwargs, **self.cache[key].all_kwargs()}
+-                self.pre_hook(full_nargs, reset_only=True)
++                self.pre_hook(args if self._legacy_autotuner else full_nargs, reset_only=True)
+                 self.configs_timings = timings
+             config = self.cache[key]
+         else:
+diff --git a/pyproject.toml b/pyproject.toml
+index 0891e92..847d55e 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -19,7 +19,7 @@ authors = [
+ ]
+ dependencies = [
+     "torch>=2.4.0",
+-    "triton>=3.2.0; platform_system != 'Windows'",
++    "triton>=3.1.0; platform_system != 'Windows'",
+     "triton-windows>=3.2.0; platform_system == 'Windows'",
+     "filelock",
+ ]
+diff --git a/setup.py b/setup.py
+index 998ccf6..894accb 100644
+--- a/setup.py
++++ b/setup.py
+@@ -20,7 +20,8 @@ else:
+         IS_HIP = True
+ 
+ if not IS_HIP:
+-    cc_flag = ["--use_fast_math", "-allow-unsupported-compiler"]
++    cc_flag = (["-x", "ivcore", "--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/11", "-ffast-math"]
++               if getattr(torch, "corex", False) else ["--use_fast_math", "-allow-unsupported-compiler"])
+ else:
+     archs = os.getenv("GPU_ARCHS", "native").split(";")
+     cc_flag = [f"--offload-arch={arch}" for arch in archs]

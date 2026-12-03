@@ -1,0 +1,51 @@
+{
+  "active_weight_files": 11,
+  "bytes": 17773486206,
+  "files": [
+    {
+      "path": "ckpts/shape_dec_next_dc_f16c32_fp16.safetensors",
+      "bytes": 948490494
+    },
+    {
+      "path": "ckpts/tex_dec_next_dc_f16c32_fp16.safetensors",
+      "bytes": 948458812
+    },
+    {
+      "path": "ckpts/ss_flow_img_dit_1_3B_64_bf16.safetensors",
+      "bytes": 2584426920
+    },
+    {
+      "path": "ckpts/slat_flow_img2shape_dit_1_3B_512_bf16.safetensors",
+      "bytes": 2584574424
+    },
+    {
+      "path": "ckpts/slat_flow_imgshape2tex_dit_1_3B_512_bf16.safetensors",
+      "bytes": 2584672728
+    },
+    {
+      "path": "ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16.safetensors",
+      "bytes": 2584574424
+    },
+    {
+      "path": "ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors",
+      "bytes": 2584672728
+    },
+    {
+      "path": "ckpts/shape_enc_next_dc_f16c32_fp16.safetensors",
+      "bytes": 708797208
+    },
+    {
+      "path": "conditioning/dinov3/model.safetensors",
+      "bytes": 1212347640
+    },
+    {
+      "path": "conditioning/rmbg2/model.safetensors",
+      "bytes": 884878856
+    },
+    {
+      "path": "external/microsoft__TRELLIS-image-large/ckpts/ss_dec_conv3d_16l8_fp16.safetensors",
+      "bytes": 147591972
+    }
+  ],
+  "validation": "local sizes plus real full-model inference; no hash checks"
+}

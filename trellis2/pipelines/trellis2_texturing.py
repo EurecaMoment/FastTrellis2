@@ -10,7 +10,10 @@ from ..modules.sparse import SparseTensor
 from ..modules import image_feature_extractor
 import o_voxel
 import cumesh
-import nvdiffrast.torch as dr
+if getattr(torch, 'corex', False):
+    from fasttrellis2.runtime import corex_raster as dr
+else:
+    import nvdiffrast.torch as dr
 import cv2
 import flex_gemm
 
@@ -291,9 +294,10 @@ class Trellis2TexturingPipeline(Pipeline):
         resolution: int = 1024,
         texture_size: int = 1024,
     ) -> trimesh.Trimesh:
-        vertices = mesh.vertices
+        # Trimesh exposes cached normals as read-only; axis conversion writes them.
+        vertices = np.array(mesh.vertices, copy=True)
         faces = mesh.faces
-        normals = mesh.vertex_normals
+        normals = np.array(mesh.vertex_normals, copy=True)
         vertices_torch = torch.from_numpy(vertices).float().cuda()
         faces_torch = torch.from_numpy(faces).int().cuda()
         if hasattr(mesh, 'visual') and hasattr(mesh.visual, 'uv') and mesh.visual.uv is not None:
@@ -303,7 +307,12 @@ class Trellis2TexturingPipeline(Pipeline):
         else:
             _cumesh = cumesh.CuMesh()
             _cumesh.init(vertices_torch, faces_torch)
-            vertices_torch, faces_torch, uvs_torch, vmap = _cumesh.uv_unwrap(return_vmaps=True)
+            if getattr(torch, 'corex', False):
+                from fasttrellis2.runtime.trellis_uv_exact import unwrap_bounded
+                vertices_torch, faces_torch, uvs_torch, vmap = unwrap_bounded(
+                    _cumesh, compute_charts_kwargs={}, return_vmaps=True)
+            else:
+                vertices_torch, faces_torch, uvs_torch, vmap = _cumesh.uv_unwrap(return_vmaps=True)
             vertices_torch = vertices_torch.cuda()
             faces_torch = faces_torch.cuda()
             uvs_torch = uvs_torch.cuda()

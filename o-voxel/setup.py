@@ -1,6 +1,7 @@
 from setuptools import setup
 from torch.utils.cpp_extension import CUDAExtension, BuildExtension, IS_HIP_EXTENSION
 import os
+import torch
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BUILD_TARGET = os.environ.get("BUILD_TARGET", "auto")
@@ -17,7 +18,8 @@ else:
         IS_HIP = True
 
 if not IS_HIP:
-    cc_flag = []
+    cc_flag = (["-x", "ivcore", "--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/11"]
+               if getattr(torch, "corex", False) else [])
 else:
     archs = os.getenv("GPU_ARCHS", "native").split(";")
     cc_flag = [f"--offload-arch={arch}" for arch in archs]

@@ -445,6 +445,207 @@
           }
         }
       }
+    },
+    "/v1/objects/texturings": {
+      "post": {
+        "summary": "Generate PBR materials for an existing GLB mesh",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "model",
+                  "image",
+                  "mesh_file_id"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "const": "fasttrellis2"
+                  },
+                  "image": {
+                    "type": "string",
+                    "description": "Base64 PNG/JPEG/WebP source image, keeping original dimensions."
+                  },
+                  "mask": {
+                    "type": "string",
+                    "description": "Optional same-size foreground mask, base64/data URL."
+                  },
+                  "remesh": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Use dual-contouring surface reconstruction before baking the original PBR channels. Optional repair for broken solid surfaces; it may smooth thin features."
+                  },
+                  "seed": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295,
+                    "default": 42
+                  },
+                  "wait": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Wait up to 30 seconds; returns 202 if still running."
+                  },
+                  "timeout_seconds": {
+                    "type": "number",
+                    "minimum": 0.01,
+                    "maximum": 3600,
+                    "default": 3600,
+                    "description": "Generation deadline including queue time."
+                  },
+                  "response_format": {
+                    "type": "string",
+                    "enum": [
+                      "url",
+                      "b64_json"
+                    ],
+                    "default": "url"
+                  },
+                  "resolution": {
+                    "type": "integer",
+                    "enum": [
+                      512,
+                      1024,
+                      1536
+                    ],
+                    "default": 1536
+                  },
+                  "alpha_mode": {
+                    "type": "string",
+                    "enum": [
+                      "OPAQUE",
+                      "MASK",
+                      "BLEND"
+                    ],
+                    "default": "OPAQUE"
+                  },
+                  "mesh_file_id": {
+                    "type": "string",
+                    "pattern": "^file_[0-9a-f]{32}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Terminal result when wait=true and finished",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Generation"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Durable job admitted; poll its ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Generation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "OpenAI-style error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "OpenAI-style error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "OpenAI-style error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "OpenAI-style error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "All generation slots occupied; no inference dispatched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Suggested seconds before retrying a rejected submission"
+              }
+            }
+          },
+          "503": {
+            "description": "OpenAI-style error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "operationId": "createObjectTexturing"
+      }
+    },
+    "/v1/files": {
+      "post": {
+        "summary": "Upload an embedded GLB 2.0 mesh",
+        "operationId": "uploadMeshFile",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "model/gltf-binary": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "File metadata including a mesh_file_id"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -512,7 +713,7 @@
           },
           "image": {
             "type": "string",
-            "description": "1024x1024 PNG/JPEG/WebP, base64 or image data URL; up to 6 MiB decoded. No filesystem or remote URL inputs."
+            "description": "Base64 PNG/JPEG/WebP source image, keeping original dimensions."
           },
           "mask": {
             "type": "string",
@@ -548,6 +749,34 @@
               "b64_json"
             ],
             "default": "url"
+          },
+          "resolution": {
+            "type": "integer",
+            "enum": [
+              512,
+              1024,
+              1536
+            ],
+            "default": 1536
+          },
+          "cascade": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_triangles": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16777216,
+            "default": 16777216
+          },
+          "alpha_mode": {
+            "type": "string",
+            "enum": [
+              "OPAQUE",
+              "MASK",
+              "BLEND"
+            ],
+            "default": "OPAQUE"
           }
         }
       },

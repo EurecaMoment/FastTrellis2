@@ -23,11 +23,16 @@ def native_export_profile(config):
     return config.get('native512_release_profile', 'fasttrellis2-v1')
 
 
-def resolve_profile(request):
-    profile = request.get('profile', 'native512')
-    if profile != 'native512':
-        raise ValueError('FastTrellis2 supports only the native512 profile')
-    return profile, PIPELINE_TYPE
+PROFILE_PIPELINES = {'native512': '512', 'native1024': '1024_cascade',
+                     'native1024_direct': '1024', 'native1536': '1536_cascade'}
+
+
+def resolve_profile(request, config=None):
+    config = config or {}
+    profile = request.get('profile', config.get('default_profile', 'native512'))
+    if profile not in config.get('profiles', ['native512']) or profile not in PROFILE_PIPELINES:
+        raise ValueError('Unsupported profile: ' + str(profile))
+    return profile, PROFILE_PIPELINES[profile]
 
 
 class RequestExpired(RuntimeError):
@@ -80,30 +85,12 @@ class TrellisModel:
         sys.path.insert(0, str(source_dir))
         import numpy as np
         import torch
-        import torch.nn.functional as functional
-        import timm
-        from safetensors.torch import load_file
-        from trellis2.modules import image_feature_extractor
-
-        class PublicDinoV3FeatureExtractor(image_feature_extractor.DinoV3FeatureExtractor):
-            def __init__(self, model_name, image_size=512):
-                from torchvision import transforms
-                self.model_name = model_name
-                self.model = timm.create_model('vit_large_patch16_dinov3.lvd1689m', pretrained=False,
-                    num_classes=0, dynamic_img_size=True)
-                self.model.load_state_dict(load_file(model_name), strict=True)
-                self.model.norm = torch.nn.Identity()
-                self.model.eval()
-                self.image_size = image_size
-                self.transform = transforms.Compose([transforms.Normalize(
-                    mean=[.485, .456, .406], std=[.229, .224, .225])])
-
-            def extract_features(self, image):
-                image = image.to(self.model.patch_embed.proj.weight.dtype)
-                hidden = self.model.forward_features(image)
-                return functional.layer_norm(hidden, hidden.shape[-1:])
-
-        image_feature_extractor.PublicDinoV3FeatureExtractor = PublicDinoV3FeatureExtractor
+        if getattr(torch, 'corex', False):
+            if __package__:
+                from .corex_attention import install
+            else:
+                from corex_attention import install
+            install()
         from trellis2.pipelines import Trellis2ImageTo3DPipeline
         import o_voxel
         self.np, self.torch, self.voxel = np, torch, o_voxel
@@ -116,8 +103,14 @@ class TrellisModel:
         torch.set_num_threads(config.get('cpu_threads', 8))
         total = torch.cuda.get_device_properties(0).total_memory
         torch.cuda.set_per_process_memory_fraction(config['memory_budget_gib']*1024**3/total)
-        torch.backends.cuda.matmul.allow_tf32 = True
-        self.pipeline = Trellis2ImageTo3DPipeline.from_pretrained(config['model_dir'])
+        torch.backends.cuda.matmul.allow_tf32 = not getattr(torch, 'corex', False)
+        if getattr(torch, 'corex', False):
+            from corex_runtime import checkpoint_parameters_only, configure_pipeline
+            with checkpoint_parameters_only():
+                self.pipeline = Trellis2ImageTo3DPipeline.from_pretrained(config['model_dir'])
+            configure_pipeline(self.pipeline)
+        else:
+            self.pipeline = Trellis2ImageTo3DPipeline.from_pretrained(config['model_dir'])
         self.pipeline.low_vram = config.get('low_vram', False)
         self.pipeline.cuda()
         self.current = None
@@ -129,8 +122,12 @@ class TrellisModel:
         from trellis_memory import DeviceMemory
         self.memory_monitor=DeviceMemory(os.environ.get('CUDA_VISIBLE_DEVICES', '0').split(',')[0])
         self.startup_warmup = None
-        from trellis_native512_runtime import Native512Runtime
-        self.native_runtime = Native512Runtime(self)
+        if getattr(torch, 'corex', False):
+            from corex_runtime import CorexNative512Runtime
+            self.native_runtime = CorexNative512Runtime(self)
+        else:
+            from trellis_native512_runtime import Native512Runtime
+            self.native_runtime = Native512Runtime(self)
         # This function only reads the detached CPU mesh and material pixels.
         # Export threads must never touch the shared native runtime or CUDA.
         self.export_glb = self.native_runtime.export_glb
@@ -154,11 +151,15 @@ class TrellisModel:
             return self._prepare(item)
 
     def _prepare(self, item):
+        if item.request.get('mode') == 'texturing':
+            from corex_texturing import prepare
+            return prepare(self, item)
         from PIL import Image
         self.memory_monitor.admit(self.torch.cuda.memory_reserved(),
             self.config['memory_budget_gib']*1024**3)
         request = item.request
-        profile, pipeline_type = resolve_profile(request)
+        profile, pipeline_type = resolve_profile(request, self.config)
+        request['pipeline_type'] = pipeline_type
         steps = 12
         texture_size = 4096
         output = Path(request['output_dir'])
@@ -186,8 +187,6 @@ class TrellisModel:
                 image_path = Path(row['image'])
                 with Image.open(image_path) as source:
                     image = source.convert('RGBA' if row.get('mask') else 'RGB')
-                if image.size != (1024, 1024):
-                    raise ValueError('TRELLIS service requires a 1024x1024 source image')
                 inputs = {'image': {'path': str(image_path), 'bytes': image_path.stat().st_size,
                                     'mtime_ns': image_path.stat().st_mtime_ns}}
                 if row.get('mask'):
@@ -217,7 +216,7 @@ class TrellisModel:
                 material_arguments = self.native_runtime.postprocess_arguments()
                 glb = self.postprocess(vertices=mesh.vertices, faces=mesh.faces,
                     **material_arguments, aabb=[[-.5, -.5, -.5], [.5, .5, .5]],
-                    decimation_target=1000000,
+                    decimation_target=request.get('decimation_target', self.config.get('decimation_target', 1000000)),
                     texture_size=texture_size,
                     remesh=remesh, remesh_band=1, remesh_project=0,
                     verbose=self.config.get('native512_verbose', False),
@@ -230,15 +229,19 @@ class TrellisModel:
                 mark_outer('postprocess_call_seconds')
                 item.check()
                 material = glb.visual.material
+                material.alphaMode = request.get('alpha_mode', 'OPAQUE')
                 destination = output / (row['object_id'] + '.glb')
                 self.torch.cuda.synchronize()
                 mark_outer('gpu_final_sync_seconds')
                 asset = {'object_id': row['object_id'], 'asset': destination.name,
                     'model': 'microsoft/TRELLIS.2-4B', 'source_frame': 'y_up',
-                    'representation': 'mesh_pbr', 'metric_reconstruction': False,
+                    'representation': 'mesh_pbr', 'alpha_mode': material.alphaMode, 'metric_reconstruction': False,
                     'camera_pose_estimated': False, 'seed': seed,
                     'pipeline': pipeline_type,
-                    'sampling_steps': {'sparse': steps, 'shape': steps, 'texture': steps},
+                    'sampling_steps': ({'sparse': steps, 'shape': 2*steps, 'shape_coarse': steps,
+                                        'shape_refine': steps, 'texture': steps}
+                                       if pipeline_type.endswith('_cascade') else
+                                       {'sparse': steps, 'shape': steps, 'texture': steps}),
                     'vertices': len(glb.vertices), 'triangles': len(glb.faces),
                     'base_color_texture_size': list(material.baseColorTexture.size),
                     'metallic_roughness_texture_size': list(material.metallicRoughnessTexture.size),
@@ -339,7 +342,7 @@ class Resident:
         self.worker.start()
 
     def status(self):
-        _, pipeline_type = resolve_profile({})
+        _, pipeline_type = resolve_profile({}, self.config)
         try:
             row = subprocess.check_output(['nvidia-smi', '--id='+str(self.config['gpu']),
                 '--query-gpu=memory.total,memory.used,memory.free', '--format=csv,noheader,nounits'], text=True)
@@ -368,16 +371,16 @@ class Resident:
             'native512_resident_runtime': True,
             'native512_parallel_dense_cfg': self.config.get('native512_parallel_dense_cfg', True),
             'native512_zero_negative_cross_attention': self.config.get('native512_zero_negative_cross_attention', True),
-            'fused_pointwise': True,
-            'remesh': False, 'default_profile': 'native512',
-            'profiles': ['native512'], 'last_gpu_memory':memory,
+            'fused_pointwise': self.config.get('fused_pointwise', True),
+            'remesh': False, 'default_profile': self.config.get('default_profile', 'native512'),
+            'profiles': self.config.get('profiles', ['native512']), 'last_gpu_memory':memory,
             'memory_budget_gib':self.config.get('memory_budget_gib',32),
             'process_memory_limit_bytes':50_000_000_000,'gpu_headroom_gib':2}
 
     def submit(self, request, timeout):
         if self.stopping.is_set() or self.state != 'ready':
             raise RuntimeError('Resident model is not ready')
-        resolve_profile(request)
+        resolve_profile(request, self.config)
         rows = request.get('objects')
         if not isinstance(rows, list) or len(rows) != 1 or not Path(request.get('output_dir', '')).is_absolute():
             raise ValueError('Exactly one object and an absolute output_dir are required')
@@ -551,15 +554,16 @@ def main():
     for key, value in overrides.items():
         if value is not None:
             config[key] = value
-    required = {'uv_group_face_cap': 4096, 'native512_parallel_dense_cfg': True,
-                'native512_zero_negative_cross_attention': True, 'fused_pointwise': True,
-                'low_vram': False}
+    required = {'uv_group_face_cap': 4096}
+    if os.environ.get('FASTTRELLIS2_COREX') != '1':
+        required.update(low_vram=False, native512_parallel_dense_cfg=True,
+                        native512_zero_negative_cross_attention=True, fused_pointwise=True)
     for key, value in required.items():
         if config.get(key) != value:
             parser.error(f'{key} must be {value!r} in the measured fast 512 profile')
     if config.get('native512_uv_strategy', 'whole_bounded') != 'whole_bounded':
         parser.error('Only the whole_bounded UV route is supported')
-    if config.get('quality_profile_enabled', False):
+    if config.get('quality_profile_enabled', False) and os.environ.get('FASTTRELLIS2_COREX') != '1':
         parser.error('Only the native512 profile is supported')
     if config.get('native512_resident_runtime', True) is not True:
         parser.error('The measured fast 512 profile requires the resident runtime')

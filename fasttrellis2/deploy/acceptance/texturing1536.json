@@ -1,0 +1,51 @@
+{
+  "status": "passed",
+  "source": "/shared/242/hujianwei/benchforge-third-party/work/model-trellis/full-pipeline-output/truck-official-api-fresh-rgb.glb",
+  "source_file_id": "file_07c8ed11dc364b888f5f696bfdbffec1",
+  "original_image": "/shared/242/hujianwei/benchforge-third-party/work/model-sam-da/sam3-truck-rgba.png",
+  "mesh_texturing": true,
+  "real_model_inference": true,
+  "resolution": 1536,
+  "sampling_steps": {
+    "texture": 12
+  },
+  "geometry_preserved": true,
+  "face_indices_preserved": true,
+  "vertices_max_error": 0.0,
+  "uv_max_error": 0.0,
+  "normals_max_error": 5.960464477539063e-08,
+  "vertices": 610515,
+  "faces": 967328,
+  "glb": "/shared/242/hujianwei/benchforge-third-party/work/model-trellis/highest-texturing/truck-retextured-1536-4k.glb",
+  "bytes": 148633516,
+  "alpha_mode": "BLEND",
+  "base_color_texture": [
+    4096,
+    4096
+  ],
+  "metallic_roughness_texture": [
+    4096,
+    4096
+  ],
+  "submit_to_verified_glb_seconds": 386.8785120602697,
+  "usage": {
+    "timing": {
+      "queue_seconds": 0.004689701832830906,
+      "gpu_stage_seconds": 364.61056166142225,
+      "cpu_export_seconds": 3.9894515927881002,
+      "compute_and_export_seconds": 368.60108075104654,
+      "total_seconds": 368.60577075369656
+    },
+    "pipeline": {
+      "gpu_started_at": 1796318320.580358,
+      "gpu_finished_at": 1796318685.1960049,
+      "cpu_export_started_at": 1796318685.1963952,
+      "cpu_export_finished_at": 1796318689.1872377
+    },
+    "peak_allocated_gib": 10.619192600250244,
+    "peak_reserved_gib": 14.28125,
+    "cache_hit": false,
+    "model": "microsoft/TRELLIS.2-4B",
+    "profile": "texturing1536"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "torch": {
+    "version": "2.7.1",
+    "source": "/shared/242/hujianwei/benchforge-third-party/vendor/corex-1.2.0-cp310/packages/torch/__init__.py",
+    "distribution_version": "2.7.1+corex.1.2.0"
+  },
+  "torchvision": {
+    "version": "0.22.1",
+    "source": "/shared/242/hujianwei/benchforge-third-party/vendor/corex-1.2.0-cp310/packages/torchvision/__init__.py",
+    "distribution_version": "0.22.1+corex.1.2.0"
+  },
+  "triton": {
+    "version": "3.1.0",
+    "source": "/shared/242/hujianwei/benchforge-third-party/vendor/corex-1.2.0-cp310/packages/triton/__init__.py",
+    "distribution_version": "3.1.0+corex.1.2.0"
+  }
+}

@@ -1,0 +1,18 @@
+diff --git a/include/gpu/floodfill.cuh b/include/gpu/floodfill.cuh
+index 359e8a0..6ded696 100644
+--- a/include/gpu/floodfill.cuh
++++ b/include/gpu/floodfill.cuh
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include <cuda.h>  
+ #include <cuda_runtime.h>
+ 
+@@ -199,7 +200,7 @@ void _floodfill_batch(
+     const int diagonal_dist = (int)ceil(sqrt((double)(H*H + W*W + D*D)));
+     // For small grids (like 3x3x3 batches), use a smaller limit
+     const int base_limit = (H <= 4 && W <= 4 && D <= 4) ? 20 : diagonal_dist + 50;
+-    const int MAX_ITERATIONS = min(base_limit, 10 * max(H, max(W, D)));  // More realistic upper bound
++    const int MAX_ITERATIONS = std::min(base_limit, 10 * std::max(H, std::max(W, D)));  // More realistic upper bound
+     int h_changed = 1;
+     int iteration = 0;
+     int no_change_count = 0;  // Track consecutive iterations with no changes

@@ -1,0 +1,39 @@
+{
+  "status": "passed",
+  "fresh_rgb": true,
+  "latent_reuse": false,
+  "job_id": "objgen_eba0a19215cd4511b782992f21022e90",
+  "downloaded_glb": "/shared/242/hujianwei/benchforge-third-party/work/model-trellis/full-pipeline-output/truck-official-api-fresh-rgb.glb",
+  "bytes": 148633404,
+  "vertices": 610515,
+  "faces": 967328,
+  "base_color_texture": [
+    4096,
+    4096
+  ],
+  "metallic_roughness_texture": [
+    4096,
+    4096
+  ],
+  "http_submit_to_download_seconds": 174.77495252899826,
+  "usage": {
+    "timing": {
+      "queue_seconds": 0.0017598103731870651,
+      "gpu_stage_seconds": 168.21229028422385,
+      "cpu_export_seconds": 2.4318688372150064,
+      "compute_and_export_seconds": 170.64529353938997,
+      "total_seconds": 170.64705345965922
+    },
+    "pipeline": {
+      "gpu_started_at": 1796310539.9291258,
+      "gpu_finished_at": 1796310708.143485,
+      "cpu_export_started_at": 1796310708.1439016,
+      "cpu_export_finished_at": 1796310710.5773335
+    },
+    "peak_allocated_gib": 16.936841011047363,
+    "peak_reserved_gib": 17.5078125,
+    "cache_hit": false,
+    "model": "microsoft/TRELLIS.2-4B",
+    "profile": "native512"
+  }
+}

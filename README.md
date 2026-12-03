@@ -2,6 +2,11 @@
 
 FastTrellis2 基于 [Microsoft TRELLIS.2](https://github.com/microsoft/TRELLIS.2)，提供常驻的单图到 **512³ Mesh + 4K PBR GLB** 推理服务。完整采样仍是稀疏结构、形状、材质各 12 步。发布入口固定使用已验证的 4096 面连通预分块 xatlas UV 路线，并整合已验证的 v7 通用推理优化。原项目说明保存在 [README.upstream.md](README.upstream.md)。
 
+## Tianshu CoreX deployment
+
+[CoreX deployment and full PBR APIs](fasttrellis2/deploy/README.tianshu-corex.md) documents 512/1024/1536 generation, original-image foreground removal, 4K PBR, independent GLB texturing, native builds and actual hardware acceptance. Use the dedicated CoreX configuration for these machines; the A800-specific configuration below is separate.
+
+
 本仓库不包含模型权重或已生成资产。**4096 是单个 UV 预分组的面数上限，不限制最终网格的总面数。**全部分组仍由 xatlas 展开并统一打包；预分组可能改变切缝与纹素分布。发布版没有旧 UV 路线的切换开关。
 
 ## 已验证的范围

@@ -6,7 +6,16 @@ import torch
 import numpy as np
 import zlib
 import lzma
-import zstandard
+# VXZ file compression is optional for model inference; load its dependency
+# only when the compression reader/writer is actually used.
+try:
+    import zstandard
+except ImportError:
+    class _LazyZstandard:
+        def __getattr__(self, name):
+            import importlib
+            return getattr(importlib.import_module("zstandard"), name)
+    zstandard = _LazyZstandard()
 from concurrent.futures import ThreadPoolExecutor
 from ..serialize import encode_seq, decode_seq
 from .. import _C

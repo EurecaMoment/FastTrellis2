@@ -1,0 +1,9 @@
+{
+  "cpu_reference_pixels": 5776,
+  "cpu_reference_max_abs_error": 2.384185791015625e-07,
+  "texture_size": 4096,
+  "raster_and_interpolate_seconds": 0.0026894398033618927,
+  "covered_pixels": 10732144,
+  "finite": true,
+  "constant_channel_max_error": 5.960464477539063e-08
+}

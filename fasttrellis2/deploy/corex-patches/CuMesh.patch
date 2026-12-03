@@ -1,0 +1,365 @@
+diff --git a/setup.py b/setup.py
+index 8849b10..97d3a28 100644
+--- a/setup.py
++++ b/setup.py
+@@ -1,6 +1,7 @@
+ from setuptools import setup
+ from torch.utils.cpp_extension import CUDAExtension, BuildExtension, IS_HIP_EXTENSION
+ import os
++import torch
+ import platform
+ 
+ ROOT = os.path.dirname(os.path.abspath(__file__))
+@@ -38,7 +39,7 @@ if IS_WINDOWS:
+         "-O3",
+         "-std=c++17",
+         "--expt-relaxed-constexpr",
+-        "--extended-lambda",
++        
+         "-Xcompiler=/std:c++17",
+         "-Xcompiler=/EHsc", 
+         "-Xcompiler=/permissive-", 
+@@ -65,6 +66,9 @@ else:
+     if IS_WINDOWS:
+         nvcc_flags += ["-allow-unsupported-compiler"]
+ 
++if getattr(torch, "corex", False):
++    nvcc_flags += ["-x", "ivcore", "--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/11"]
++
+ # -------------------------------------------------
+ # Extensions
+ # -------------------------------------------------
+@@ -118,8 +122,8 @@ ext_modules = [
+             "nvcc": nvcc_flags + [
+                 # The following definitions must be undefined
+                 # since we need half-precision operation.
+-                "--extended-lambda",
+-                "-U__CUDA_NO_HALF_OPERATORS__",
++                
++                "-include", "/usr/local/corex/lib/clang/18/include/cuda_wrappers/new", "-U__CUDA_NO_HALF_OPERATORS__",
+                 "-U__CUDA_NO_HALF_CONVERSIONS__",
+                 "-U__CUDA_NO_HALF2_OPERATORS__",
+             ],
+diff --git a/src/atlas.cu b/src/atlas.cu
+index d48031f..d31aede 100644
+--- a/src/atlas.cu
++++ b/src/atlas.cu
+@@ -324,7 +324,7 @@ static void get_chart_connectivity(
+     ));
+ 
+     #if CUDART_VERSION >= 12090
+-        auto reduce_op = ::cuda::std::plus();
++        auto reduce_op = cub::Sum();
+     #else
+         auto reduce_op = cub::Sum();
+     #endif
+diff --git a/src/clean_up.cu b/src/clean_up.cu
+index a72b1d0..a35adcc 100644
+--- a/src/clean_up.cu
++++ b/src/clean_up.cu
+@@ -1,3 +1,6 @@
++#include <thrust/sort.h>
++#include <thrust/device_ptr.h>
++#include <thrust/execution_policy.h>
+ #include "cumesh.h"
+ #include "dtypes.cuh"
+ #include "shared.h"
+@@ -158,15 +161,9 @@ void CuMesh::remove_unreferenced_vertices() {
+ 
+     // Get vertices map
+     size_t temp_storage_bytes = 0;
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        nullptr, temp_storage_bytes,
+-        cu_vertex_is_referenced, V+1, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, temp_storage_bytes, cu_vertex_is_referenced, cu_vertex_is_referenced, V+1, stream));
+     this->cub_temp_storage.resize(temp_storage_bytes);
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        this->cub_temp_storage.ptr, temp_storage_bytes,
+-        cu_vertex_is_referenced, V+1, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(this->cub_temp_storage.ptr, temp_storage_bytes, cu_vertex_is_referenced, cu_vertex_is_referenced, V+1, stream));
+     int new_num_vertices;
+     CUDA_CHECK(cudaMemcpyAsync(&new_num_vertices, cu_vertex_is_referenced + V, sizeof(int), cudaMemcpyDeviceToHost, stream));
+     CUDA_CHECK(cudaStreamSynchronize(stream));
+@@ -237,11 +234,11 @@ static __global__ void select_first_in_each_group_kernel(
+ }
+ 
+ 
+-struct int3_decomposer
+-{
+-    __host__ __device__ ::cuda::std::tuple<int&, int&, int&> operator()(int3& key) const
+-    {
+-        return {key.x, key.y, key.z};
++struct int3_less {
++    __host__ __device__ bool operator()(const int3& a, const int3& b) const {
++        if (a.x != b.x) return a.x < b.x;
++        if (a.y != b.y) return a.y < b.y;
++        return a.z < b.z;
+     }
+ };
+ 
+@@ -275,23 +272,15 @@ void CuMesh::remove_duplicate_faces() {
+     CUDA_CHECK(cudaMalloc(&cu_sorted_indices_output, F * sizeof(int)));
+     CUDA_CHECK(cudaMalloc(&cu_sorted_faces_output, F * sizeof(int3)));
+ 
+-    CUDA_CHECK(cub::DeviceRadixSort::SortPairs(
+-        nullptr, temp_storage_bytes,
+-        cu_sorted_faces, cu_sorted_faces_output,
+-        cu_sorted_face_indices, cu_sorted_indices_output,
+-        F,
+-        int3_decomposer{},
+-        stream
+-    ));
+-    this->cub_temp_storage.resize(temp_storage_bytes);
+-    CUDA_CHECK(cub::DeviceRadixSort::SortPairs(
+-        this->cub_temp_storage.ptr, temp_storage_bytes,
+-        cu_sorted_faces, cu_sorted_faces_output,
+-        cu_sorted_face_indices, cu_sorted_indices_output,
+-        F,
+-        int3_decomposer{},
+-        stream
+-    ));
++    CUDA_CHECK(cudaMemcpyAsync(cu_sorted_faces_output, cu_sorted_faces, F * sizeof(int3), cudaMemcpyDeviceToDevice, stream));
++    CUDA_CHECK(cudaMemcpyAsync(cu_sorted_indices_output, cu_sorted_face_indices, F * sizeof(int), cudaMemcpyDeviceToDevice, stream));
++    thrust::stable_sort_by_key(
++        thrust::cuda::par.on(stream),
++        thrust::device_pointer_cast(cu_sorted_faces_output),
++        thrust::device_pointer_cast(cu_sorted_faces_output) + F,
++        thrust::device_pointer_cast(cu_sorted_indices_output),
++        int3_less{}
++    );
+ 
+     // Select first in each group of duplicate faces (based on sorted faces)
+     uint8_t* cu_face_mask_sorted;
+@@ -558,17 +547,9 @@ void CuMesh::fill_holes(float max_hole_perimeter) {
+         CUDA_CHECK(cudaGetLastError());
+     }
+     temp_storage_bytes = 0;
+-    CUDA_CHECK(cub::DeviceScan::InclusiveSum(
+-        nullptr, temp_storage_bytes,
+-        cu_loop_bound_loop_ids,
+-        E, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::InclusiveSum(nullptr, temp_storage_bytes, cu_loop_bound_loop_ids, cu_loop_bound_loop_ids, E, stream));
+     this->cub_temp_storage.resize(temp_storage_bytes);
+-    CUDA_CHECK(cub::DeviceScan::InclusiveSum(
+-        this->cub_temp_storage.ptr, temp_storage_bytes,
+-        cu_loop_bound_loop_ids,
+-        E, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::InclusiveSum(this->cub_temp_storage.ptr, temp_storage_bytes, cu_loop_bound_loop_ids, cu_loop_bound_loop_ids, E, stream));
+ 
+     // Mask loop boundaries
+     uint8_t* cu_loop_boundary_mask;
+@@ -631,17 +612,9 @@ void CuMesh::fill_holes(float max_hole_perimeter) {
+         CUDA_CHECK(cudaGetLastError());
+     }
+     temp_storage_bytes = 0;
+-    CUDA_CHECK(cub::DeviceScan::InclusiveSum(
+-        nullptr, temp_storage_bytes,
+-        cu_new_loop_bound_loop_ids,
+-        new_num_loop_boundaries, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::InclusiveSum(nullptr, temp_storage_bytes, cu_new_loop_bound_loop_ids, cu_new_loop_bound_loop_ids, new_num_loop_boundaries, stream));
+     this->cub_temp_storage.resize(temp_storage_bytes);
+-    CUDA_CHECK(cub::DeviceScan::InclusiveSum(
+-        this->cub_temp_storage.ptr, temp_storage_bytes,
+-        cu_new_loop_bound_loop_ids,
+-        new_num_loop_boundaries, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::InclusiveSum(this->cub_temp_storage.ptr, temp_storage_bytes, cu_new_loop_bound_loop_ids, cu_new_loop_bound_loop_ids, new_num_loop_boundaries, stream));
+ 
+     // Calculate new vertex positions as average of loop vertices
+     Vec3f* cu_new_loop_bound_centers;
+diff --git a/src/connectivity.cu b/src/connectivity.cu
+index de0471e..de9cbea 100644
+--- a/src/connectivity.cu
++++ b/src/connectivity.cu
+@@ -1108,17 +1108,9 @@ void CuMesh::get_boundary_loops() {
+ 
+     // Scan loop boundaries offset
+     temp_storage_bytes = 0;
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        nullptr, temp_storage_bytes,
+-        this->loop_boundaries_offset.ptr,
+-        this->num_bound_loops + 1, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, temp_storage_bytes, this->loop_boundaries_offset.ptr, this->loop_boundaries_offset.ptr, this->num_bound_loops + 1, stream));
+     this->cub_temp_storage.resize(temp_storage_bytes);
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        this->cub_temp_storage.ptr, temp_storage_bytes,
+-        this->loop_boundaries_offset.ptr,
+-        this->num_bound_loops + 1, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(this->cub_temp_storage.ptr, temp_storage_bytes, this->loop_boundaries_offset.ptr, this->loop_boundaries_offset.ptr, this->num_bound_loops + 1, stream));
+ }
+ 
+ 
+diff --git a/src/dtypes.cuh b/src/dtypes.cuh
+index bff560c..e895802 100644
+--- a/src/dtypes.cuh
++++ b/src/dtypes.cuh
+@@ -13,9 +13,9 @@ namespace cumesh {
+ struct __align__(16) Vec3f {
+     float x, y, z;
+ 
+-    __device__ __forceinline__ Vec3f();
+-    __device__ __forceinline__ Vec3f(float x, float y, float z);
+-    __device__ __forceinline__ Vec3f(float3 v);
++    __host__ __device__ __forceinline__ Vec3f();
++    __host__ __device__ __forceinline__ Vec3f(float x, float y, float z);
++    __host__ __device__ __forceinline__ Vec3f(float3 v);
+     __device__ __forceinline__ Vec3f operator+(const Vec3f& o) const;
+     __device__ __forceinline__ Vec3f& operator+=(const Vec3f& o);
+     __device__ __forceinline__ Vec3f operator-(const Vec3f& o) const;
+@@ -55,19 +55,19 @@ struct __align__(16) QEM
+ };
+ 
+ 
+-__device__ __forceinline__ Vec3f::Vec3f() {
++__host__ __device__ __forceinline__ Vec3f::Vec3f() {
+     x = 0.0f;
+     y = 0.0f;
+     z = 0.0f;
+ }
+ 
+-__device__ __forceinline__ Vec3f::Vec3f(float x, float y, float z) {
++__host__ __device__ __forceinline__ Vec3f::Vec3f(float x, float y, float z) {
+     this->x = x;
+     this->y = y;
+     this->z = z;
+ }
+ 
+-__device__ __forceinline__ Vec3f::Vec3f(float3 v) {
++__host__ __device__ __forceinline__ Vec3f::Vec3f(float3 v) {
+     x = v.x;
+     y = v.y;
+     z = v.z;
+diff --git a/src/remesh/svox2vert.cu b/src/remesh/svox2vert.cu
+index d6b6511..de7ddde 100644
+--- a/src/remesh/svox2vert.cu
++++ b/src/remesh/svox2vert.cu
+@@ -182,10 +182,10 @@ torch::Tensor cumesh::get_sparse_voxel_grid_active_vertices(
+ 
+     // Compute the offset
+     size_t temp_storage_bytes = 0;
+-    cub::DeviceScan::ExclusiveSum(nullptr, temp_storage_bytes, num_vertices, M + 1, stream);
++    cub::DeviceScan::ExclusiveSum(nullptr, temp_storage_bytes, num_vertices, num_vertices, M + 1, stream);
+     void* d_temp_storage = nullptr;
+     CUDA_CHECK(cudaMalloc(&d_temp_storage, temp_storage_bytes));
+-    cub::DeviceScan::ExclusiveSum(d_temp_storage, temp_storage_bytes, num_vertices, M + 1, stream);
++    cub::DeviceScan::ExclusiveSum(d_temp_storage, temp_storage_bytes, num_vertices, num_vertices, M + 1, stream);
+     int total_vertices;
+     CUDA_CHECK(cudaMemcpyAsync(&total_vertices, num_vertices + M, sizeof(int), cudaMemcpyDeviceToHost, stream));
+     CUDA_CHECK(cudaStreamSynchronize(stream));
+diff --git a/src/shared.h b/src/shared.h
+index 70eda3e..32099fd 100644
+--- a/src/shared.h
++++ b/src/shared.h
+@@ -215,17 +215,9 @@ int compress_ids(T* ids, size_t N, Buffer<char>& cub_temp_storage, T* inverse=nu
+ 
+     // scan diff
+     temp_storage_bytes = 0;
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        nullptr, temp_storage_bytes,
+-        cu_new_ids,
+-        N, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, temp_storage_bytes, cu_new_ids, cu_new_ids, N, stream));
+     cub_temp_storage.resize(temp_storage_bytes);
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        cub_temp_storage.ptr, temp_storage_bytes,
+-        cu_new_ids,
+-        N, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(cub_temp_storage.ptr, temp_storage_bytes, cu_new_ids, cu_new_ids, N, stream));
+ 
+     // scatter
+     scatter_kernel<<<(N+BLOCK_SIZE-1)/BLOCK_SIZE, BLOCK_SIZE, 0, stream>>>(
+diff --git a/src/simplify.cu b/src/simplify.cu
+index b5bbcbb..8da1646 100644
+--- a/src/simplify.cu
++++ b/src/simplify.cu
+@@ -274,7 +274,8 @@ static __global__ void propagate_cost_kernel(
+     const int V,
+     const int F,
+     const int E,
+-    uint64_t* propagated_costs
++    uint64_t* propagated_costs,
++    const int pass
+ ) {
+     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+     if (tid >= E) return;
+@@ -288,10 +289,16 @@ static __global__ void propagate_cost_kernel(
+ 
+     // propagate cost to neighboring faces
+     for (int f = vert2face_offset[e0]; f < vert2face_offset[e0+1]; f++) {
+-        atomicMin(reinterpret_cast<unsigned long long*>(&propagated_costs[vert2face[f]]), static_cast<unsigned long long>(cost));
++        unsigned int* words = reinterpret_cast<unsigned int*>(propagated_costs) + 2 * vert2face[f];
++        unsigned int high = static_cast<unsigned int>(cost >> 32);
++        if (pass == 0) atomicMin(words + 1, high);
++        else if (words[1] == high) atomicMin(words, static_cast<unsigned int>(cost));
+     }
+     for (int f = vert2face_offset[e1]; f < vert2face_offset[e1+1]; f++) {
+-        atomicMin(reinterpret_cast<unsigned long long*>(&propagated_costs[vert2face[f]]), static_cast<unsigned long long>(cost));
++        unsigned int* words = reinterpret_cast<unsigned int*>(propagated_costs) + 2 * vert2face[f];
++        unsigned int high = static_cast<unsigned int>(cost >> 32);
++        if (pass == 0) atomicMin(words + 1, high);
++        else if (words[1] == high) atomicMin(words, static_cast<unsigned int>(cost));
+     }
+ }
+ 
+@@ -314,7 +321,15 @@ void propagate_cost(
+         ctx.vert2face_offset.ptr,
+         ctx.edge_collapse_costs.ptr,
+         V, F, E,
+-        ctx.propagated_costs.ptr
++        ctx.propagated_costs.ptr, 0
++    );
++    propagate_cost_kernel<<<(E+BLOCK_SIZE-1)/BLOCK_SIZE, BLOCK_SIZE, 0, stream>>>(
++        ctx.edges.ptr,
++        ctx.vert2face.ptr,
++        ctx.vert2face_offset.ptr,
++        ctx.edge_collapse_costs.ptr,
++        V, F, E,
++        ctx.propagated_costs.ptr, 1
+     );
+     CUDA_CHECK(cudaGetLastError());
+ }
+@@ -477,15 +492,9 @@ void collapse_edges(
+     // update vertices buffer
+     // get vertices map
+     size_t temp_storage_bytes = 0;
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        nullptr, temp_storage_bytes,
+-        ctx.vertices_map.ptr, V+1, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, temp_storage_bytes, ctx.vertices_map.ptr, ctx.vertices_map.ptr, V+1, stream));
+     ctx.cub_temp_storage.resize(temp_storage_bytes);
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        ctx.cub_temp_storage.ptr, temp_storage_bytes,
+-        ctx.vertices_map.ptr, V+1, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(ctx.cub_temp_storage.ptr, temp_storage_bytes, ctx.vertices_map.ptr, ctx.vertices_map.ptr, V+1, stream));
+     int new_num_vertices;
+     CUDA_CHECK(cudaMemcpyAsync(&new_num_vertices, ctx.vertices_map.ptr + V, sizeof(int), cudaMemcpyDeviceToHost, stream));
+     CUDA_CHECK(cudaStreamSynchronize(stream));
+@@ -502,15 +511,9 @@ void collapse_edges(
+ 
+     // update faces buffer
+     // get faces map
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        nullptr, temp_storage_bytes,
+-        ctx.faces_map.ptr, F+1, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, temp_storage_bytes, ctx.faces_map.ptr, ctx.faces_map.ptr, F+1, stream));
+     ctx.cub_temp_storage.resize(temp_storage_bytes);
+-    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(
+-        ctx.cub_temp_storage.ptr, temp_storage_bytes,
+-        ctx.faces_map.ptr, F+1, stream
+-    ));
++    CUDA_CHECK(cub::DeviceScan::ExclusiveSum(ctx.cub_temp_storage.ptr, temp_storage_bytes, ctx.faces_map.ptr, ctx.faces_map.ptr, F+1, stream));
+     int new_num_faces;
+     CUDA_CHECK(cudaMemcpyAsync(&new_num_faces, ctx.faces_map.ptr + F, sizeof(int), cudaMemcpyDeviceToHost, stream));
+     CUDA_CHECK(cudaStreamSynchronize(stream));

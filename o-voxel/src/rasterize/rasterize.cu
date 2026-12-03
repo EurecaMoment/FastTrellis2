@@ -27,7 +27,7 @@ static __global__ void preprocess(
     float* depths,
     uint32_t* tiles_touched
 ) {
-    auto idx = cg::this_grid().thread_rank();
+    auto idx = (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x);
     if (idx >= num_nodes)
         return;
 
@@ -82,7 +82,7 @@ static __global__ void duplicateWithKeys(
     int64_t* keys_unsorted,
     uint32_t* values_unsorted
 ) {
-    auto idx = cg::this_grid().thread_rank();
+    auto idx = (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x);
     if (idx >= P)
         return;
 
@@ -124,7 +124,7 @@ static __global__ void duplicateWithKeys(
  */
 static __global__ void identifyTileRanges(int L, int64_t* point_list_keys, uint2* ranges)
 {
-    auto idx = cg::this_grid().thread_rank();
+    auto idx = (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x);
     if (idx >= L)
         return;
 
@@ -235,7 +235,7 @@ render(
                 positions[3 * coll_id + 2]
             };
         }
-        block.sync();
+        __syncthreads();
 
         // Iterate over current batch
         for (int j = 0; !done && j < min(BLOCK_SIZE, toDo); j++)

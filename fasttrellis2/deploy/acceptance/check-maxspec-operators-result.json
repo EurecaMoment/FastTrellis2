@@ -1,0 +1,8 @@
+{
+  "status": "passed",
+  "bounded_convolution_max_abs_error": 3.62396240234375e-05,
+  "sparse_grid_resolution": 1536,
+  "sparse_grid_points": 6,
+  "sparse_grid_max_abs_error": 5.820766091346741e-11,
+  "grid_cells_include_keys_above_signed_int32": true
+}

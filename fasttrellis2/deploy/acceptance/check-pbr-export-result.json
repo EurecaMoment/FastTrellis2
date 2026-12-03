@@ -1,0 +1,46 @@
+{
+  "status": "passed",
+  "glb": "/shared/242/hujianwei/benchforge-third-party/work/model-trellis/pbr-export-reference.glb",
+  "bytes": 17708,
+  "vertices": 24,
+  "faces": 12,
+  "texture_shape": [
+    128,
+    128,
+    4
+  ],
+  "texture_max_error": 2.0,
+  "seconds": 4.7625811249017715,
+  "timings": {
+    "input_setup_seconds": 0.01346048153936863,
+    "hole_fill_seconds": 0.00285900104790926,
+    "bvh_build_seconds": 0.00032075028866529465,
+    "geometry_cleanup_seconds": 0.004849491640925407,
+    "uv_dispatch_seconds": 0.0016943346709012985,
+    "uv_gpu_charts_seconds": 0.0,
+    "uv_final_cleanup_seconds": 0.00029837992042303085,
+    "uv_chart_transfer_seconds": 0.00027925241738557816,
+    "uv_prepartition": "bounded connected face groups before xatlas",
+    "uv_group_face_cap": 4096,
+    "uv_cpu_add_seconds": 0.0010466044768691063,
+    "uv_cpu_parameterize_seconds": 0.00022195558995008469,
+    "uv_cpu_pack_seconds": 0.009948063641786575,
+    "uv_cpu_gather_seconds": 0.012874557636678219,
+    "uv_cpu_atlas_seconds": 0.024091181345283985,
+    "uv_function_seconds": 0.026106396690011024,
+    "uv_unwrap_seconds": 0.028340039774775505,
+    "texture_bake_seconds": 4.678297556005418,
+    "texture_gpu_intervals": {
+      "rasterize": 0.03901691055297852,
+      "interpolate_and_mask": 0.007094765186309814,
+      "source_projection": 0.002214815616607666,
+      "volume_sample": 4.63204833984375
+    },
+    "inpaint_seconds": 0.0027550403028726578,
+    "texture_finish_seconds": 0.003628769889473915,
+    "material_image_and_object_seconds": 0.0005415733903646469,
+    "uv_cleanup_wait_seconds": 6.9998204708099365e-06,
+    "final_progress_output_seconds": 1.2547709047794342e-05,
+    "material_assembly_seconds": 0.001050710678100586
+  }
+}
