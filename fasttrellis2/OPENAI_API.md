@@ -4,6 +4,8 @@
 
 接口约定参考 [OpenAI API overview](https://developers.openai.com/api/reference/overview)、[Models list](https://developers.openai.com/api/reference/resources/models/methods/list) 和 [Error codes](https://developers.openai.com/api/docs/guides/error-codes)。本服务不会向 OpenAI 发送数据或调用其模型。
 
+天数部署使用 [CoreX 完整规格说明](deploy/README.tianshu-corex.md)：支持原图尺寸与同尺寸掩码，默认 1536³ 级联、完整 48 步和 4K PBR，并提供独立的已有网格贴图接口。具体已加载分辨率可查询 `/ready`；以下 512 发布参数不限制天数配置。
+
 ## 请求
 
 所有接口在配置 `FASTTRELLIS2_API_KEY` 后要求 `Authorization: Bearer <key>`；监听非回环地址时必须配置密钥。通过 `--api-key-env` 可指定另一环境变量名，密钥不写进启动参数。以下均以 `http://127.0.0.1:3956` 为服务地址。
@@ -17,6 +19,9 @@
 | GET | `/v1/objects/generations/{id}` | 查询状态与结果 |
 | DELETE | `/v1/objects/generations/{id}` | 请求协作式取消 |
 | POST | `/v1/objects/generations/{id}/cancel` | 同一取消操作 |
+| POST | `/v1/files` | 流式上传用于贴图的自包含 GLB |
+| POST | `/v1/objects/texturings` | 对已有网格独立生成 PBR 贴图 |
+| GET | `/v1/objects/texturings/{id}` | 查询贴图任务 |
 | GET | `/v1/files/{file_id}` | GLB 文件元信息 |
 | GET | `/v1/files/{file_id}/content` | 下载 GLB |
 | GET | `/ready`、`/health`、`/metrics` | 运维探测，使用相同鉴权 |
@@ -26,15 +31,21 @@
 | 字段 | 类型、默认值 | 约束 |
 | --- | --- | --- |
 | `model` | 必填字符串 | `fasttrellis2` |
-| `image` | 必填字符串 | PNG/JPEG/WebP 的 base64，或 `data:image/png;base64,...` 等 data URL；严格 1024×1024 |
-| `mask` | 可选字符串 | 同尺寸 base64/data URL 掩码，亮值为前景；省略时优先保留输入 alpha，否则用 BiRefNet |
+| `image` | 必填字符串 | PNG/JPEG/WebP 的 base64，或 `data:image/png;base64,...` 等 data URL；天数配置直接接受原图尺寸 |
+| `mask` | 可选字符串 | 同尺寸 base64/data URL 掩码，亮值为前景；省略时优先保留输入 alpha，否则使用部署配置的去背景模型（天数为原版 RMBG-2.0） |
 | `remesh` | 布尔值，false | 实体表面出现破损时可启用双轮廓法重建拓扑，再烘焙原 PBR 通道。此操作可能平滑纤细部件。 |
 | `seed` | 整数，42 | 0–4294967295 |
+| `resolution` | 整数，按部署配置 | 天数支持 512、1024、1536，默认 1536 |
+| `cascade` | 布尔值，true | 1536 使用级联；1024 可选择直接模型 |
+| `max_triangles` | 整数，按部署配置 | 1–16777216；天数默认保留高分辨率几何 |
+| `alpha_mode` | 字符串，OPAQUE | OPAQUE、MASK 或 BLEND |
 | `wait` | 布尔值，false | true 最多等待 30 秒；未结束时仍返回 202 和同一任务 ID |
 | `timeout_seconds` | 数字，3600 | 0.01–3600，包含队列等待和生成；HTTP 断开不会重提任务 |
 | `response_format` | 字符串，url | `url` 或 `b64_json`，后者把 GLB 编码进结果 |
 
 不接受服务器文件路径、远程图片 URL、客户端输出目录和其他字段。客户端读取文件并编码后提交，因此无需共享服务器磁盘。JSON 上限 16 MiB，每张解码图片上限 6 MiB。返回的文件 URL 为同源相对路径，下载时同样发送 Bearer 密钥。
+
+独立贴图先通过 `POST /v1/files` 上传原始 GLB（二进制请求体），再向 `/v1/objects/texturings` 提交 `model`、`mesh_file_id`、`image`、可选 `mask`、`resolution` 与 `seed`。贴图保留输入网格几何，不接收 `cascade` 或 `max_triangles`；上传与完整请求示例见上述天数说明。
 
 ## Python / OpenAI SDK
 
@@ -73,7 +84,7 @@ with client.files.with_streaming_response.content(file_id) as response:
 
 跨请求采用 **GPU → CPU 导出流水线**：CPU 图片准备可与 GPU 工作重叠；GPU 阶段返回完全位于 CPU 的网格和材质后，交给独立工作线程进行校验、无损 PNG 编码与 GLB 写出，同时 GPU 开始下一请求。同一物体内部原有的 CPU UV / GPU 材质流水线也保留。跨请求的 GPU 阶段按物体隔离，避免共享 CUDA Graph、条件缓存和原生临时池被不同请求覆盖。
 
-默认 `--export-workers 2`，`--pipeline-depth 3`。在进入 GPU 前预留阶段容量，最多同时持有三个请求的阶段数据，避免 64 份 4K 材质堆积在内存。导出线程堵塞时对 GPU 施加背压；`--pipeline-depth 1` 可用于顺序执行对照。GPU 使用一份权重和同一内存预算，仍是 512³、三个阶段各 12 步、4K PBR。排队较长的任务应有足够的 `timeout_seconds`。
+默认 `--export-workers 2`，`--pipeline-depth 3`。在进入 GPU 前预留阶段容量，最多同时持有三个请求的阶段数据，避免 64 份 4K 材质堆积在内存。导出线程堵塞时对 GPU 施加背压；`--pipeline-depth 1` 可用于顺序执行对照。GPU 使用一份权重和同一内存预算，512 发布配置为三个阶段各 12 步；天数默认 1536³ 级联包含稀疏结构 12 步、形状粗采样 12 步、细化 12 步和材质 12 步，均导出 4K PBR。排队较长的任务应有足够的 `timeout_seconds`。
 
 `stage` 显示 `queued`、`gpu`、`waiting_for_cpu_export`、`cpu_export` 或终态。`usage.pipeline` 给出 GPU、CPU 导出阶段的起止时间，便于验证不同请求的重叠。`/metrics` 提供 `gpu_active`、`cpu_exports_active`、`active_requests`、`pipeline_depth`；请求完成必须等到导出结束，GPU 阶段完成不会提前释放受理容量。
 
