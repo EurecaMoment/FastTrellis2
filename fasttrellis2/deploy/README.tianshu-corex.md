@@ -24,6 +24,14 @@ bash "$repo/fasttrellis2/start.sh" --config "$repo/fasttrellis2/deploy/config.ti
 
 服务允许 64 个已接收请求、GPU 推理单队列、2 个 CPU 导出工作线程，流水深度为 3。排队容量不等于同时进行 64 路 GPU 推理。耗时包含队列等待，最大请求期限为 3600 秒；客户端应保存返回的任务 ID 后轮询。
 
+## 第二台实例 tianshu242
+
+两台机器均运行同一共享源码和完整权重，默认能力均为 1536 级联＋4K PBR。242 使用 `config.tianshu242-corex.json`，作业与文件根目录为 `work/model-trellis/service-api-242`，运行缓存为 `cache/trellis2/host242`。243 原有实例保留自己的目录，242 的启动不会恢复或重写 243 的任务状态。
+
+在 242 上执行 `bash fasttrellis2/start.tianshu242.sh` 即可按独立配置启动。该脚本激活共享 Conda 环境，设置本机独立的 Hugging Face、Triton、FlexGEMM、CUDA 缓存，并沿用同一认证密钥；密钥仍从私有文件或既有环境变量读取。242 本机同样监听 `127.0.0.1:3956`，使用物理 GPU 15。
+
+调用方应保存任务所属实例，并向该实例轮询和下载，因为两台服务的任务记录独立。242 另以显式 `resolution:512` 完整执行了原始 RGB、原版去背景、36 步及 4K PBR 验收；这不会改变其 1536 默认配置。输出 893,264 顶点、1,419,168 面、两张 4K 贴图，GLB 163,103,456 字节；计算与导出 183.18 秒，下载重解析完成共 201.99 秒。实测报告见 `acceptance/tianshu242-native512.json`。
+
 ## 图片生成 3D
 
 `POST /v1/objects/generations` 接收下列 JSON。`image` 使用 PNG/JPEG 数据 URI；直接传原始图片尺寸即可。透明背景图片使用真实 alpha，不透明 RGB 图片使用原版 RMBG-2.0 去背景；也可单独传与原图尺寸一致的 `mask` 数据 URI。

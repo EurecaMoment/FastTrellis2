@@ -1,0 +1,15 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "fasttrellis2",
+      "object": "model",
+      "created": 1796319333,
+      "owned_by": "microsoft",
+      "capabilities": [
+        "image_to_3d",
+        "mesh_texturing"
+      ]
+    }
+  ]
+}
