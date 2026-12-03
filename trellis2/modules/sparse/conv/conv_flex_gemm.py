@@ -35,7 +35,11 @@ def sparse_conv3d_init(self, in_channels, out_channels, kernel_size, stride=1, d
 
 
 def sparse_conv3d_forward(self, x: SparseTensor) -> SparseTensor:
-    flex_gemm.ops.spconv.set_algorithm(config.FLEX_GEMM_ALGO)
+    # CoreX uses the validated bounded explicit GEMM implementation. The
+    # upstream masked split-K kernel can corrupt FP32 decoder activations.
+    algorithm = ('explicit_gemm' if getattr(torch, 'corex', False)
+                 else config.FLEX_GEMM_ALGO)
+    flex_gemm.ops.spconv.set_algorithm(algorithm)
     flex_gemm.ops.spconv.set_hashmap_ratio(config.FLEX_GEMM_HASHMAP_RATIO)
 
     # check if neighbor map is already computed

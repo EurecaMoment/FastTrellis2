@@ -24,6 +24,15 @@ def sdpa_reference(query, key, value, attn_mask=None, dropout_p=0.0,
     q_length, k_length = query.shape[-2], key.shape[-2]
     if q_length == 0 or k_length == 0:
         return query.new_zeros((*query.shape[:-1], value.shape[-1]))
+    # CoreX's batched GEMM gives incorrect weighted sums for some unaligned
+    # key counts. Keep every real token and add masked zero keys/values so the
+    # reduction dimension is a multiple of 128.
+    real_k_length = k_length
+    padding = (-k_length) % 128
+    if padding:
+        key = F.pad(key, (0, 0, 0, padding), value=0)
+        value = F.pad(value, (0, 0, 0, padding), value=0)
+        k_length += padding
     batch_heads = math.prod(torch.broadcast_shapes(query.shape[:-2], key.shape[:-2]))
     max_scores = int(os.environ.get('TRELLIS_COREX_MAX_SCORE_ELEMENTS', 128 * 1024 * 1024))
     requested_chunk = int(os.environ.get('TRELLIS_COREX_QUERY_CHUNK', 512))
@@ -44,8 +53,18 @@ def sdpa_reference(query, key, value, attn_mask=None, dropout_p=0.0,
                 mask = attn_mask
                 if mask.ndim >= 2 and mask.shape[-2] != 1:
                     mask = mask[..., start:stop, :]
-                scores = scores.masked_fill(~mask, float('-inf')) if mask.dtype == torch.bool else scores + mask.float()
-            weights = torch.nan_to_num(torch.softmax(scores, dim=-1), nan=0.0)
+                real_scores = scores[..., :real_k_length]
+                real_scores = (real_scores.masked_fill(~mask, float('-inf'))
+                               if mask.dtype == torch.bool else real_scores + mask.float())
+                scores = (torch.cat((real_scores, scores[..., real_k_length:]), dim=-1)
+                          if padding else real_scores)
+            if padding:
+                scores[..., real_k_length:] = float('-inf')
+            # SDPA defines fully masked rows as zero. Handle exactly that case;
+            # propagate any other NaN instead of hiding invalid arithmetic.
+            fully_masked = torch.isneginf(scores).all(dim=-1, keepdim=True)
+            safe_scores = torch.where(fully_masked, torch.zeros_like(scores), scores)
+            weights = torch.softmax(safe_scores, dim=-1).masked_fill(fully_masked, 0)
             if dropout_p:
                 weights = F.dropout(weights, p=dropout_p, training=True)
             outputs.append(torch.matmul(weights, value_float).to(query.dtype))

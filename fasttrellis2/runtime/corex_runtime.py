@@ -31,7 +31,11 @@ def configure_pipeline(pipeline):
     else:
         from corex_sparse import install
     install()
-    spconv.ALGORITHM = spconv.Algorithm.EXPLICIT_GEMM
+    # SparseConv3d reapplies its own config on every call. Setting only the
+    # FlexGEMM global is undone by the first model convolution.
+    from trellis2.modules.sparse.conv import config as sparse_config
+    sparse_config.FLEX_GEMM_ALGO = spconv.Algorithm.EXPLICIT_GEMM
+    spconv.set_algorithm(spconv.Algorithm.EXPLICIT_GEMM)
     torch.backends.cuda.matmul.allow_tf32 = False
     for name in ('shape_slat_encoder', 'shape_slat_decoder', 'tex_slat_decoder'):
         if name not in pipeline.models:

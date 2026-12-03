@@ -1,0 +1,72 @@
+{
+  "host": "tianshu242",
+  "job": "objgen_265df0b4ff684d4fbb809f4bc3a1f605",
+  "seed": 42,
+  "input_rgb_and_mask_pixel_match": true,
+  "input_size": [
+    1800,
+    1200
+  ],
+  "pipeline": "1536_cascade",
+  "resolution": 1536,
+  "sampling_steps": {
+    "sparse": 12,
+    "shape": 24,
+    "shape_coarse": 12,
+    "shape_refine": 12,
+    "texture": 12
+  },
+  "vertices": 10344914,
+  "triangles": 12979692,
+  "bytes": 604282556,
+  "material_textures": {
+    "0/baseColorTexture": {
+      "width": 4096,
+      "height": 4096,
+      "format": "PNG",
+      "extrema": [
+        [
+          0,
+          255
+        ],
+        [
+          0,
+          255
+        ],
+        [
+          0,
+          255
+        ],
+        [
+          0,
+          255
+        ]
+      ]
+    },
+    "0/metallicRoughnessTexture": {
+      "width": 4096,
+      "height": 4096,
+      "format": "PNG",
+      "extrema": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          251
+        ],
+        [
+          0,
+          255
+        ]
+      ]
+    }
+  },
+  "finite_positions": true,
+  "valid_triangle_indices": true,
+  "cache_hit": false,
+  "elapsed_seconds": 797.21408861503,
+  "glb": "/shared/242/hujianwei/benchforge-third-party/work/benchforge-model-api/gpu2/truck.glb",
+  "job_artifact": "/shared/242/hujianwei/benchforge-third-party/work/model-trellis/service-api-242/objgen_265df0b4ff684d4fbb809f4bc3a1f605/output/object.glb"
+}
