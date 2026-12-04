@@ -110,3 +110,7 @@ python fasttrellis2/build_corex.py --source-root third_party --apply-patches
 详细 JSON 位于共享盘 `work/model-trellis/highest-alpha/`、`highest-rgb/` 与 `highest-texturing/`，副本随源码保存在 `fasttrellis2/deploy/acceptance/`。
 
 参考：[微软 TRELLIS.2 原项目](https://github.com/microsoft/TRELLIS.2)、[原版 RMBG-2.0 ModelScope](https://modelscope.cn/models/briaai/RMBG-2.0)。
+
+### TG-V200 高分辨率注意力
+
+TG-V200 上的 BF16 推理在查询长度达到 10000、键长度达到 256 的无掩码 128 维注意力中使用 CoreX 自带的融合 SDPA。粗形采样、短序列、有掩码注意力和 FP32 VAE 继续走原计算路径。融合核保留所有 token 和采样步数；浮点归约顺序会影响相同种子的几何与材质细节。需要按原计算路径复现时，在启动服务前设置 `TRELLIS_COREX_FUSED_ATTENTION=0`。

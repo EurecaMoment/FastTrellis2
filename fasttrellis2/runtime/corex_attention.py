@@ -1,10 +1,18 @@
 """Reference attention for the CoreX deployment, with bounded score storage."""
+from functools import lru_cache
 import math
 import os
 import torch
 import torch.nn.functional as F
 
 _original_sdpa = getattr(F.scaled_dot_product_attention, '_corex_original', F.scaled_dot_product_attention)
+
+
+@lru_cache(maxsize=16)
+def _fused_inference_available(device):
+    return (getattr(torch, 'corex', False)
+            and 'TG-V200' in torch.cuda.get_device_name(device)
+            and os.environ.get('TRELLIS_COREX_FUSED_ATTENTION', '1') == '1')
 
 
 def sdpa_reference(query, key, value, attn_mask=None, dropout_p=0.0,
@@ -24,6 +32,19 @@ def sdpa_reference(query, key, value, attn_mask=None, dropout_p=0.0,
     q_length, k_length = query.shape[-2], key.shape[-2]
     if q_length == 0 or k_length == 0:
         return query.new_zeros((*query.shape[:-1], value.shape[-1]))
+    # Only the long, unmasked BF16 inference path is validated on TG-V200.
+    # Preserve the reference computation for coarse structure and shorter shapes.
+    # The native fused kernel handles odd token counts without GEMM padding.
+    if (not torch.is_grad_enabled() and query.ndim == key.ndim == value.ndim == 4
+            and query.dtype == key.dtype == value.dtype == torch.bfloat16
+            and query.shape[:2] == key.shape[:2] == value.shape[:2]
+            and query.size(-1) == key.size(-1) == value.size(-1) == 128
+            and k_length == value.size(-2) and q_length >= 10000 and k_length >= 256
+            and attn_mask is None and not (dropout_p or is_causal or enable_gqa)
+            and scale is None and _fused_inference_available(query.device)):
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+        with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+            return _original_sdpa(query.contiguous(), key.contiguous(), value.contiguous())
     # CoreX's batched GEMM gives incorrect weighted sums for some unaligned
     # key counts. Keep every real token and add masked zero keys/values so the
     # reduction dimension is a multiple of 128.

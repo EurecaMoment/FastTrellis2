@@ -116,7 +116,10 @@ class CorexNative512Runtime:
                     inference_execution=dict(dense_cfg_parallel=False,
                                              cuda_graphs=False, nvidia_fused_blocks=False),
                     arithmetic=dict(flow='original_bfloat16', vae='float32',
-                                    attention_scores='float32', quantization=False),
+                                    attention_scores=('corex_fused_bfloat16_inputs_with_fp32_reference_fallback'
+                                        if os.environ.get('TRELLIS_COREX_FUSED_ATTENTION', '1') == '1'
+                                        and 'TG-V200' in torch.cuda.get_device_name() else 'float32'),
+                                    quantization=False),
                     latent_reuse=False, xatlas_implementation=self.atlas_module,
                     uv_strategy='whole_bounded', uv_group_face_cap=4096,
                     single_object_pipeline=dict(self.timing))
