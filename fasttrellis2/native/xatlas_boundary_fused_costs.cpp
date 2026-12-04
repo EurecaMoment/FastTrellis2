@@ -7854,7 +7854,6 @@ struct Quality
 struct ChartCtorBuffers
 {
 	Array<uint32_t> chartMeshIndices;
-	Array<uint32_t> unifiedMeshIndices;
 };
 
 class Chart
@@ -7924,8 +7923,14 @@ public:
 			m_faceToSourceFaceMap[i] = parent->m_faceToSourceFaceMap[faces[i]]; // Map faces to parent chart source mesh.
 		// Copy face indices.
 		Array<uint32_t> &chartMeshIndices = buffers.chartMeshIndices;
-		chartMeshIndices.resize(sourceMesh->vertexCount());
-		chartMeshIndices.fillBytes(0xff);
+		// This scratch map is private to the worker. Only initialize new slots;
+		// each completed chart clears precisely the vertices it inserted.
+		const uint32_t previousSize = chartMeshIndices.size();
+		if (sourceMesh->vertexCount() > previousSize) {
+			chartMeshIndices.resize(sourceMesh->vertexCount());
+			std::fill(chartMeshIndices.data() + previousSize,
+			          chartMeshIndices.data() + chartMeshIndices.size(), UINT32_MAX);
+		}
 		m_unifiedMesh = XA_NEW_ARGS(MemTag::Mesh, Mesh, sourceMesh->epsilon(), m_faceToSourceFaceMap.size() * 3, m_faceToSourceFaceMap.size());
 		HashMap<uint32_t, PassthroughHash<uint32_t>> sourceVertexToUnifiedVertexMap(MemTag::Mesh, m_faceToSourceFaceMap.size() * 3);
 		// Add vertices.
@@ -7959,6 +7964,8 @@ public:
 			}
 			m_unifiedMesh->addFace(unifiedIndices);
 		}
+		for (uint32_t i = 0; i < m_vertexToSourceVertexMap.size(); ++i)
+			chartMeshIndices[m_vertexToSourceVertexMap[i]] = UINT32_MAX;
 		m_unifiedMesh->createBoundaries();
 		// Need to store texcoords for backup/restore so packing can be run multiple times.
 		backupTexcoords();
