@@ -65,6 +65,7 @@ def to_glb(
     exact_channel_extract=None,
     geometry_export_prepare=None,
     material_pixels=None,
+    host_call=None,
 ):
     """
     Convert an extracted mesh to a GLB file.
@@ -282,7 +283,7 @@ def to_glb(
             return_vmaps=True,
             verbose=verbose, timings=timings,
             on_cpu_start=on_uv_cpu_start, cleanup_futures=uv_cleanup_futures,
-            face_cap=uv_group_face_cap,
+            face_cap=uv_group_face_cap, host_call=host_call,
         )
         timings['uv_function_seconds'] = time.perf_counter() - uv_call_started
     # The UV CPU branch and material GPU branch join before baking. The
@@ -464,8 +465,9 @@ def to_glb(
         raise ValueError('texture_padding must be telea or dilate')
     elif parallel_inpaint:
         inpaint = inpaint_pbr_channels if exact_inpaint is None else exact_inpaint
-        base_color, metallic, roughness, alpha = inpaint(
-            base_color, metallic, roughness, alpha, mask_inv)
+        channels = (base_color, metallic, roughness, alpha, mask_inv)
+        base_color, metallic, roughness, alpha = (
+            host_call(inpaint, *channels) if host_call else inpaint(*channels))
     else:
         base_color = cv2.inpaint(base_color, mask_inv, 3, cv2.INPAINT_TELEA)
         metallic = cv2.inpaint(metallic, mask_inv, 1, cv2.INPAINT_TELEA)[..., None]

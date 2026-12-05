@@ -1,7 +1,7 @@
 """Resident TRELLIS.2 mesh/PBR service with bounded requests and real deadlines."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
+from copy import copy, deepcopy
 import json
 import os
 from pathlib import Path
@@ -113,7 +113,23 @@ class TrellisModel:
             self.pipeline = Trellis2ImageTo3DPipeline.from_pretrained(config['model_dir'])
         self.pipeline.low_vram = config.get('low_vram', False)
         self.pipeline.cuda()
-        self.current = None
+        self.local = threading.local()
+        self.gate = None
+        self.bvh_factory = None
+        if config.get('corex_stage_workers', 1) > 1:
+            if not getattr(torch, 'corex', False):
+                raise ValueError('corex_stage_workers requires CoreX')
+            if __package__:
+                from .trellis_stage_gate import StageGate
+            else:
+                from trellis_stage_gate import StageGate
+            self.gate = StageGate(config['corex_stage_workers'])
+            if config.get('corex_async_bvh', False):
+                from trellis_async_bvh import AsyncBVHFactory
+                self.bvh_factory = AsyncBVHFactory()
+            for name, module in self.pipeline.models.items():
+                if 'flow_model' in name:
+                    module.register_forward_pre_hook(self.gate.checkpoint)
         for model in self.pipeline.models.values():
             if hasattr(model, 'register_forward_pre_hook'):
                 model.register_forward_pre_hook(self.check)
@@ -139,6 +155,17 @@ class TrellisModel:
             self.startup_warmup = self.infer(warmup)['timing']
             print('STARTUP_WARMUP ' + json.dumps(self.startup_warmup), flush=True)
 
+    @property
+    def current(self):
+        return self.gate.current_item.get() if self.gate else getattr(self.local, 'item', None)
+
+    @current.setter
+    def current(self, value):
+        if self.gate:
+            self.gate.current_item.set(value)
+        else:
+            self.local.item = value
+
     def check(self, *_args):
         if self.current is not None:
             self.current.check()
@@ -148,6 +175,7 @@ class TrellisModel:
 
     def prepare(self, item):
         with self.torch.inference_mode():
+            item.check()
             return self._prepare(item)
 
     def _prepare(self, item):
@@ -166,7 +194,11 @@ class TrellisModel:
         output.mkdir(parents=True, exist_ok=True)
         prepared = []
         self.current = item
-        self.torch.cuda.reset_peak_memory_stats()
+        runtime = copy(self.native_runtime) if self.gate else self.native_runtime
+        # Allocator counters are process-wide. Resetting them during another
+        # request's CPU phase loses that request's high-water mark.
+        if self.gate is None:
+            self.torch.cuda.reset_peak_memory_stats()
         started = time.perf_counter()
         try:
             for index, row in enumerate(request['objects']):
@@ -181,7 +213,7 @@ class TrellisModel:
                 diagnostic_dir = output / (row['object_id'] + '.diagnostic') if request.get('capture_optimization_inputs') is True else None
                 uv_capture_seconds = request.get('capture_uv_slow_seconds')
                 uv_capture_dir = output / (row['object_id'] + '.slow_uv') if uv_capture_seconds is not None else None
-                self.native_runtime.begin(diagnostic_dir=diagnostic_dir,
+                runtime.begin(diagnostic_dir=diagnostic_dir,
                     uv_capture_dir=uv_capture_dir,
                     uv_capture_slow_seconds=max(0.0, float(uv_capture_seconds or 0.0)))
                 image_path = Path(row['image'])
@@ -204,7 +236,7 @@ class TrellisModel:
                 generation_timing = {}
                 remesh = bool(request.get('remesh', False))
                 with self.torch.inference_mode():
-                    mesh, generation_timing = self.native_runtime.generate(image, seed, item.check)
+                    mesh, generation_timing = runtime.generate(image, seed, item.check)
                 self.torch.cuda.synchronize()
                 generation_seconds = time.perf_counter() - generation_start
                 mark_outer('shape_generation_seconds')
@@ -213,7 +245,7 @@ class TrellisModel:
                 mark_outer('pre_export_simplify_seconds')
                 export_start = time.perf_counter()
                 export_timing = {}
-                material_arguments = self.native_runtime.postprocess_arguments()
+                material_arguments = runtime.postprocess_arguments()
                 glb = self.postprocess(vertices=mesh.vertices, faces=mesh.faces,
                     **material_arguments, aabb=[[-.5, -.5, -.5], [.5, .5, .5]],
                     decimation_target=request.get('decimation_target', self.config.get('decimation_target', 1000000)),
@@ -225,6 +257,8 @@ class TrellisModel:
                     fast_cleanup=False, project_texture_to_source=True,
                     texture_padding='telea', uv_mode='xatlas',
                     simplify_options=None, texture_sampling='sparse',
+                    bvh_factory=self.bvh_factory,
+                    host_call=self.gate.host_call if self.gate else None,
                     uv_group_face_cap=self.config.get('uv_group_face_cap', 4096))
                 mark_outer('postprocess_call_seconds')
                 item.check()
@@ -253,11 +287,11 @@ class TrellisModel:
                     'outer_timing': outer_timing,
                     'diagnostic_capture': request.get('capture_optimization_inputs') is True,
                     'uv_mode': 'xatlas', 'texture_sampling': 'sparse'}
-                asset.update(deepcopy(self.native_runtime.details()))
+                asset.update(deepcopy(runtime.details()))
                 # to_glb has joined every GPU copy. The CPU mesh retains the
                 # per-request NumPy arrays (including raw material pixels),
                 # independent of the next request's scratch arena and caches.
-                self.native_runtime.end()
+                runtime.end()
                 prepared.append((glb, destination, asset, object_started, export_start))
                 del mesh
             self.torch.cuda.synchronize()
@@ -268,6 +302,7 @@ class TrellisModel:
                 'representations': ['mesh_pbr'],
                 'timing': {'queue_seconds': started-item.arrived,
                     'gpu_stage_seconds': time.perf_counter()-started},
+                'memory_peak_scope': 'process_lifetime' if self.gate else 'request',
                 'peak_allocated_gib': self.torch.cuda.max_memory_allocated()/1024**3,
                 'peak_reserved_gib': self.torch.cuda.max_memory_reserved()/1024**3,
                 'memory_budget_gib': self.config['memory_budget_gib'],
@@ -275,7 +310,7 @@ class TrellisModel:
             return prepared, result, started
         finally:
             try:
-                self.native_runtime.end()
+                runtime.end()
             finally:
                 self.current = None
 
@@ -326,11 +361,14 @@ class Resident:
         self.lock = threading.RLock()
         self.pending = {}
         self.stopping = threading.Event()
+        self.stage_workers = config.get('corex_stage_workers', 1)
+        if type(self.stage_workers) is not int or not 1 <= self.stage_workers <= 64:
+            raise ValueError('corex_stage_workers must be between 1 and 64')
         self.export_workers = config.get('export_workers', 2)
         self.pipeline_depth = config.get('pipeline_depth', self.export_workers + 1)
         if (type(self.export_workers) is not int or not 1 <= self.export_workers <= 4 or
-                type(self.pipeline_depth) is not int or not 1 <= self.pipeline_depth <= self.export_workers + 1):
-            raise ValueError('export_workers must be 1..4; pipeline_depth must be 1..export_workers+1')
+                type(self.pipeline_depth) is not int or not 1 <= self.pipeline_depth <= self.export_workers + self.stage_workers):
+            raise ValueError('pipeline_depth exceeds the configured prepare and export workers')
         # Reserve before GPU preparation, so even a stalled filesystem cannot
         # accumulate 64 detached 4K material payloads in host memory.
         self.stage_slots = threading.BoundedSemaphore(self.pipeline_depth)
@@ -356,7 +394,9 @@ class Resident:
             'active_batch': self.gpu_active, 'active_requests': self.active,
             'gpu_active': self.gpu_active, 'cpu_exports_active': self.export_active,
             'pipeline_depth': self.pipeline_depth, 'export_workers': self.export_workers,
-            'execution': 'gpu-with-bounded-cpu-export-pipeline',
+            'execution': ('shared-weights-with-cpu-stage-overlap' if self.stage_workers > 1
+                          else 'gpu-with-bounded-cpu-export-pipeline'),
+            'corex_stage_workers': self.stage_workers,
             'max_requests': self.config.get('max_requests', 64),
             'max_batch': 1, 'completed': self.completed, 'failed': self.failed,
             'expired': self.expired, 'latency_recent': self.history[-64:],
@@ -469,6 +509,32 @@ class Resident:
             self.state, self.error = 'failed', traceback.format_exc()
             print(self.error, flush=True)
             return
+        if self.stage_workers > 1:
+            try:
+                self.model.gate.run(self)
+            finally:
+                if self.model.bvh_factory is not None:
+                    self.model.bvh_factory.executor.shutdown(wait=True)
+        else:
+            self._work()
+
+    def _prepare_and_export(self, item):
+        try:
+            item.check()
+            item.started_at = time.time()
+            item.stage = 'gpu'
+            item.pipeline_timing['gpu_started_at'] = item.started_at
+            prepared = self.model.prepare(item)
+            item.pipeline_timing['gpu_finished_at'] = time.time()
+            item.check()
+            item.stage = 'waiting_for_cpu_export'
+            self.exporter.submit(self._export, item, prepared)
+        except Exception as error:
+            if not isinstance(error, RequestExpired):
+                print(traceback.format_exc(), flush=True)
+            self._complete(item, error=error, admitted=True)
+
+    def _work(self):
         while not self.stopping.is_set() or not self.queue.empty():
             try:
                 item = self.queue.get(timeout=.1)
@@ -483,15 +549,7 @@ class Resident:
                 with self.lock:
                     self.active += 1
                     self.gpu_active = 1
-                item.check()
-                item.started_at = time.time()
-                item.stage = 'gpu'
-                item.pipeline_timing['gpu_started_at'] = time.time()
-                prepared = self.model.prepare(item)
-                item.pipeline_timing['gpu_finished_at'] = time.time()
-                item.check()
-                item.stage = 'waiting_for_cpu_export'
-                self.exporter.submit(self._export, item, prepared)
+                self._prepare_and_export(item)
             except Exception as error:
                 if not isinstance(error, RequestExpired):
                     print(traceback.format_exc(), flush=True)
@@ -525,7 +583,8 @@ def main():
     parser.add_argument('--port', type=int)
     parser.add_argument('--max-requests', type=int, help='Maximum admitted generations, up to 64 (default: 64)')
     parser.add_argument('--export-workers', type=int, help='CPU export threads, 1..4 (default: 2)')
-    parser.add_argument('--pipeline-depth', type=int, help='GPU/CPU payload limit, 1..export-workers+1 (default: 3)')
+    parser.add_argument('--corex-stage-workers', type=int, help='Workers sharing a single CoreX model (default: 1)')
+    parser.add_argument('--pipeline-depth', type=int, help='Maximum active requests including CPU export (default: 3)')
     parser.add_argument('--api-key-env', help='Environment variable containing the API Bearer token')
     parser.add_argument('--api-output-dir', help='Server-managed input, receipt and GLB directory')
     parser.add_argument('--warmup-image', help='Optional 1024x1024 startup image')
@@ -550,6 +609,7 @@ def main():
         startup_warmup_image=args.warmup_image,
         memory_budget_gib=args.memory_budget_gib, max_requests=args.max_requests,
         export_workers=args.export_workers, pipeline_depth=args.pipeline_depth,
+        corex_stage_workers=args.corex_stage_workers,
         api_key_env=args.api_key_env, api_output_dir=args.api_output_dir)
     for key, value in overrides.items():
         if value is not None:
@@ -570,11 +630,14 @@ def main():
     if type(config.get('max_requests')) is not int or not 1 <= config['max_requests'] <= 64:
         parser.error('max_requests must be an integer between 1 and 64')
     workers = config['export_workers']
+    stage_workers = config.get('corex_stage_workers', 1)
+    if type(stage_workers) is not int or not 1 <= stage_workers <= 64:
+        parser.error('corex_stage_workers must be between 1 and 64')
     depth = config.setdefault('pipeline_depth', workers + 1 if type(workers) is int else 3)
     if type(workers) is not int or not 1 <= workers <= 4:
         parser.error('export_workers must be an integer between 1 and 4')
-    if type(depth) is not int or not 1 <= depth <= workers + 1:
-        parser.error('pipeline_depth must be an integer between 1 and export_workers+1')
+    if type(depth) is not int or not 1 <= depth <= workers + config.get('corex_stage_workers', 1):
+        parser.error('pipeline_depth exceeds the configured prepare and export workers')
     for key in ('root', 'source_dir', 'model_dir', 'cache_home', 'startup_warmup_image', 'api_output_dir'):
         if config.get(key):
             value = Path(config[key]).expanduser()

@@ -97,6 +97,18 @@ def main():
     shutil.copy2(module.__file__, target)
     print('installed', target, flush=True)
 
+    import cumesh._cubvh
+    bvh_objects = destination / 'objects_corex_bvh'
+    bvh_objects.mkdir(parents=True, exist_ok=True)
+    bvh = load(name='trellis_bvh_async', sources=[str(native / 'bvh_async_binding.cpp')],
+               build_directory=str(bvh_objects),
+               extra_include_paths=[str(sources['cubvh'] / 'third_party/eigen')],
+               extra_cflags=['-O2', '-DNDEBUG', '-std=c++17'],
+               extra_ldflags=[cumesh._cubvh.__file__], verbose=True)
+    target = Path(sysconfig.get_paths()['purelib']) / Path(bvh.__file__).name
+    shutil.copy2(bvh.__file__, target)
+    print('installed', target, flush=True)
+
 
 def build_setup_package(source, wrapper, build_environment):
         subprocess.run([sys.executable, str(wrapper), str(source / 'setup.py'), 'build_ext', '--inplace'],

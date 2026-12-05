@@ -46,7 +46,7 @@ def scratch_cache(timings=None):
 
 def unwrap_bounded(mesh, compute_charts_kwargs, return_vmaps=True, verbose=False,
                    timings=None, on_cpu_start=None, cleanup_futures=None,
-                   face_cap=4096):
+                   face_cap=4096, host_call=None):
     """Use unchanged xatlas parameterization on bounded connected face groups.
 
     Keep the final degenerate-face cleanup, xatlas parameterization, and packing.
@@ -77,15 +77,20 @@ def unwrap_bounded(mesh, compute_charts_kwargs, return_vmaps=True, verbose=False
     started = time.perf_counter()
     atlas = extension.Atlas()
     try:
-        atlas.add_meshes(cpu_vertices, cpu_faces, vertex_offsets, face_offsets)
-        after_add = time.perf_counter()
-        options = extension.ChartOptions()
-        options.max_iterations = 1
-        atlas.compute_charts(options, None)
-        after_compute = time.perf_counter()
-        atlas.pack_charts(extension.PackOptions(), None)
-        after_pack = time.perf_counter()
-        vmaps, out_faces, uvs = atlas.get_meshes(mapping, vertex_offsets)
+        def parameterize():
+            atlas.add_meshes(cpu_vertices, cpu_faces, vertex_offsets, face_offsets)
+            after_add = time.perf_counter()
+            options = extension.ChartOptions()
+            options.max_iterations = 1
+            atlas.compute_charts(options, None)
+            after_compute = time.perf_counter()
+            atlas.pack_charts(extension.PackOptions(), None)
+            after_pack = time.perf_counter()
+            vmaps, out_faces, uvs = atlas.get_meshes(mapping, vertex_offsets)
+            return vmaps, out_faces, uvs, after_add, after_compute, after_pack
+
+        vmaps, out_faces, uvs, after_add, after_compute, after_pack = (
+            host_call(parameterize) if host_call else parameterize())
         out_vertices = vertices[vmaps.to(vertices.device)]
         after_gather = time.perf_counter()
         if timings is not None:
